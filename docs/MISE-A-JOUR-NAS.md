@@ -76,6 +76,10 @@ Mise à jour installée : a1b2c3d. Sur la TV, fermez puis rouvrez Photos.
 
 ## Ensuite, à chaque nouvelle version
 
+> **Avant de quitter la version 1.0.0**, vérifiez que votre code PIN a au moins 6 chiffres.
+> Plus court, il sera refusé : [changez-le d'abord](INSTALLATION.md#code-de-moins-de-6-chiffres).
+> Le script ne peut ni le vérifier ni le changer.
+
 1. Lisez le texte de la version, dans la page **Releases** du dépôt.
 2. **Planificateur de tâches** → sélectionnez la tâche → **Exécuter**.
 3. Sur la TV, fermez complètement Photos, puis rouvrez-la.

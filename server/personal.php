@@ -550,7 +550,7 @@ function handlePersonal(array $config, bool $authenticated, string $cacheDir, st
         $answer = match ($view) {
             'folders' => personalFolders($photos, personalNumber('id') ?? $session['root']),
             'months' => ['years' => personalMonths($photos)],
-            'photos' => personalPage($photos, mapSettings($config)),
+            'photos' => personalPage($photos, mapSettings($config), $cacheDir),
             'image' => personalImage($photos),
             'map' => personalMap($photos, mapSettings($config), $cacheDir, $secret),
             default => null,
@@ -676,7 +676,7 @@ function personalMonths(PersonalPhotos $photos): array
 }
 
 /** Photos d'un dossier (par nom), d'un mois ou d'une année (par date), avec leurs informations. Vidéos ignorées. */
-function personalPage(PersonalPhotos $photos, array $map): array
+function personalPage(PersonalPhotos $photos, array $map, string $cacheDir): array
 {
     [$folder, $year, $month] = [personalNumber('folder'), personalNumber('year', 1800, 2200), personalNumber('month', 1, 12)];
     if (($folder === null) === ($year === null) || ($month !== null && $year === null)) {
@@ -686,14 +686,36 @@ function personalPage(PersonalPhotos $photos, array $map): array
     $limit = personalNumber('limit', 1, 50) ?? 10;
     $batch = max(20, $limit); // ensuite 100 : longues suites de vidéos
     $start = microtime(true);
-    $params = ['sort_direction' => 'asc',
-        'additional' => ['thumbnail', 'resolution', 'description', 'exif', 'gps', 'address', 'tag']];
-    [$method, $version, $params] = $folder !== null ? ['list', 1, $params + ['folder_id' => $folder, 'sort_by' => 'filename']]
-        : ['list_with_filter', 2, $params + ['sort_by' => 'takentime', 'time' => [[
-            'start_time' => gmmktime(0, 0, 0, $month ?? 1, 1, $year), 'end_time' => gmmktime(0, 0, 0, $month === null ? 13 : $month + 1, 1, $year) - 1]]]];
+    // Synology Photos peut refuser toute la demande s'il ne sait pas donner la note : les photos passent avant elle.
+    // Refus retenu une journée par la date d'un fichier vide.
+    $refused = $cacheDir . '/personal-no-rating';
+    clearstatcache(true, $refused);
+    $rating = abs(time() - (int)@filemtime($refused)) > 86400;
+    $read = static function (int $offset, int $batch, bool $rating) use ($photos, $folder, $year, $month): array {
+        $params = ['offset' => $offset, 'limit' => $batch, 'sort_direction' => 'asc',
+            'additional' => ['thumbnail', 'resolution', 'description', 'exif', 'gps', 'address', 'tag', ...($rating ? ['rating'] : [])]];
+        [$method, $version, $params] = $folder !== null ? ['list', $rating ? 2 : 1, $params + ['folder_id' => $folder, 'sort_by' => 'filename']]
+            : ['list_with_filter', 2, $params + ['sort_by' => 'takentime', 'time' => [[
+                'start_time' => gmmktime(0, 0, 0, $month ?? 1, 1, $year), 'end_time' => gmmktime(0, 0, 0, $month === null ? 13 : $month + 1, 1, $year) - 1]]]];
+        return personalList($photos->read('SYNO.Foto.Browse.Item', $method, $params, $version));
+    };
     $found = [];
     do {
-        $list = personalList($photos->read('SYNO.Foto.Browse.Item', $method, ['offset' => $offset, 'limit' => $batch] + $params, $version));
+        try {
+            $list = $read($offset, $batch, $rating);
+            // Autre version de la fonction : s'assurer qu'elle ne donne que les photos de ce dossier.
+            $right = !$rating || $folder === null || array_filter($list, static fn(array $item): bool => ($item['folder_id'] ?? null) !== $folder) === [];
+        } catch (PersonalError $error) {
+            if ($error->reason !== 'unexpected' || !$rating) {
+                throw $error;
+            }
+            $right = false;
+        }
+        if (!$right) {
+            $rating = false;
+            $list = $read($offset, $batch, false);
+            @touch($refused);
+        }
         $more = count($list) === $batch;
         $batch = 100;
         foreach ($list as $item) {
@@ -714,33 +736,13 @@ function personalPhoto(array $item, array $map): array
 {
     $more = is_array($item['additional'] ?? null) ? $item['additional'] : [];
     $text = static fn(mixed $value): string => is_scalar($value) ? metaText((string)$value) : '';
-    $exif = is_array($more['exif'] ?? null) ? $more['exif'] : [];
     $time = is_int($item['time'] ?? null) ? $item['time'] : 0;
-    $day = (int)gmdate('j', $time);
-    $months = ['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre'];
-    $iso = $text($exif['iso'] ?? '');
-    $sizes = [(int)($more['resolution']['width'] ?? 0), (int)($more['resolution']['height'] ?? 0)];
-    $bytes = (int)($item['filesize'] ?? 0);
-    $address = is_array($more['address'] ?? null) ? $more['address'] : [];
-    $town = $text($address['village'] ?? '') ?: $text($address['town'] ?? '') ?: $text($address['city'] ?? '');
-    $position = personalPosition($more);
-    $tags = is_array($more['tag'] ?? null) ? array_column(array_filter($more['tag'], 'is_array'), 'name') : [];
+    $position = photosPosition($more);
     $description = $text($more['description'] ?? '');
-    $rows = [
-        'Prise de vue' => $time === 0 ? '' : ($day === 1 ? '1er' : $day) . ' ' . $months[(int)gmdate('n', $time) - 1] . gmdate(' Y \à H:i', $time),
-        'Appareil' => $text($exif['camera'] ?? ''),
-        'Objectif' => $text($exif['lens'] ?? ''),
-        'Réglages' => implode(' · ', array_filter([$text($exif['exposure_time'] ?? ''), $text($exif['aperture'] ?? ''),
-            ctype_digit($iso) ? "ISO $iso" : $iso, $text($exif['focal_length'] ?? '')])),
-        min($sizes) > 0 ? 'Dimensions' : 'Poids' => implode(' · ', array_filter([min($sizes) > 0 ? implode(' × ', $sizes) : '',
-            $bytes >= 1e6 ? frenchNumber($bytes / 1e6) . ' Mo' : max(1, (int)round($bytes / 1e3)) . ' ko'])),
-        'Lieu' => implode(' · ', array_filter([implode(', ', array_filter([$town, $text($address['state'] ?? ''), $text($address['country'] ?? '')])),
-            $position === null ? '' : positionText($position)])),
-        'Description' => $description,
-        'Mots-clés' => implode(', ', array_filter(array_map($text, $tags))),
-    ];
+    $tags = is_array($more['tag'] ?? null) ? array_column(array_filter($more['tag'], 'is_array'), 'name') : [];
+    $rows = photosRows($item) + ['Mots-clés' => implode(', ', array_filter(array_map($text, $tags)))];
     $details = [];
-    foreach (array_filter($rows) as $label => $value) {
+    foreach (array_filter($rows, static fn(string $value): bool => $value !== '') as $label => $value) {
         $details[] = ['label' => $label, 'value' => $value];
     }
     $thumb = personalThumb($more['thumbnail'] ?? null);
@@ -748,16 +750,6 @@ function personalPhoto(array $item, array $map): array
         'supported' => $thumb !== null, 'thumb' => $thumb,
         'info' => ['taken' => $time === 0 ? null : gmdate('Y-m-d', $time), 'description' => $description, 'details' => $details,
             'map' => $map['enabled'] && $position !== null && mapPixels($position) !== null, 'mapCredit' => $map['credit'], 'exifAvailable' => true]];
-}
-
-/** @return array{float, float}|null latitude et longitude */
-function personalPosition(array $more): ?array
-{
-    [$latitude, $longitude] = [$more['gps']['latitude'] ?? null, $more['gps']['longitude'] ?? null];
-    if (!is_numeric($latitude) || !is_numeric($longitude) || abs($latitude) > 90 || abs($longitude) > 180 || ((float)$latitude === 0.0 && (float)$longitude === 0.0)) {
-        return null;
-    }
-    return [(float)$latitude, (float)$longitude];
 }
 
 /** Image préparée par Synology Photos, transmise sans être écrite ici ni gardée par la TV. */
@@ -783,7 +775,7 @@ function personalMap(PersonalPhotos $photos, array $map, string $cacheDir, strin
 {
     $id = personalNumber('id') ?? throw personalBadValue();
     $item = personalList($photos->read('SYNO.Foto.Browse.Item', 'get', ['id' => [$id], 'additional' => ['gps']], 1))[0] ?? throw PersonalPhotos::notFound();
-    $position = personalPosition(is_array($item['additional'] ?? null) ? $item['additional'] : []);
+    $position = photosPosition(is_array($item['additional'] ?? null) ? $item['additional'] : []);
     $pixels = $position === null ? null : mapPixels($position);
     if (!$map['enabled'] || $pixels === null || ($item['id'] ?? null) !== $id) {
         throw PersonalPhotos::notFound();

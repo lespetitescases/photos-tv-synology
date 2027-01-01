@@ -1,19 +1,24 @@
 #!/usr/bin/env python3
-"""Test automatique du code PIN et de l'adresse d'ouverture : attentes, compteur commun, adresses
+"""Test automatique du code PIN et de l'adresse d'ouverture : longueur, attentes, compteur commun, adresses
 acceptées en HTTP et en HTTPS, demandes venues d'un autre site, demandes mal formées.
 
-Usage : python3 tests/test-connexion.py   (requiert PHP avec GD, exif et curl, Pillow et gcc)
+Usage : python3 tests/test-connexion.py [groupe…]   (requiert PHP avec GD, exif et curl, Pillow et gcc)
 Le HTTPS et l'horloge sont simulés hors de l'application, comme dans test-personnel.py.
 """
 import concurrent.futures
+import hashlib
+import hmac
 import http.client
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 spec = importlib.util.spec_from_file_location('base', os.path.join(HERE, 'test-api.py'))
@@ -21,7 +26,7 @@ base = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(base)
 check = base.check
 
-PIN, FAUX = '2468', '1357'
+PIN, FAUX = '246813', '135792'
 GARDE = b'<?php exit; ?>\n'
 JOUR = 86400
 LOCAL = 'nas' + '.local'
@@ -123,6 +128,82 @@ def shared(app):
     check('appareil déjà connecté : pas touché par l’attente', json.loads(app.get(action='status'))['authenticated'], True)
 
 
+def php_hash(pin):
+    return subprocess.run(['php', '-r', 'echo password_hash($argv[1], PASSWORD_BCRYPT, ["cost" => 4]);', pin], capture_output=True, text=True, check=True).stdout
+
+
+def length(app):
+    """6 à 10 chiffres. Un code plus court est refusé sans dire s'il est juste, et sans compter comme un essai."""
+    config = os.path.join(os.path.dirname(app.cache), 'config.php')
+    with open(config) as f:
+        original = f.read()
+
+    def install(pin):
+        known = php_hash(pin)
+        with open(config, 'w') as f:
+            f.write(re.sub(r"'pin_hash' => '[^']+'", lambda _: f"'pin_hash' => '{known}'", original))
+        app.forget()
+        return known
+
+    for pin in ('1357', '24681'):
+        known = install(pin)
+        right, wrong = app.pin(pin), app.pin('9' * len(pin))
+        message = right[1].get('message', '')
+        check(f'code de {len(pin)} chiffres, même juste : refusé', (400 <= right[0] < 500, right[2]), (True, []))
+        check(f'code de {len(pin)} chiffres : message et renvoi au guide', ('Le code PIN doit avoir au moins 6 chiffres.' in message, 'guide' in message), (True, True))
+        check(f'code de {len(pin)} chiffres : même réponse, juste ou faux', wrong, right)
+        check(f'code de {len(pin)} chiffres : jamais compté', ([app.pin(pin)[0] for _ in range(7)], near(app.series(), 60)), ([right[0]] * 7, 60))
+        # Appareil connecté avant la mise à jour : son cookie, signé avec l'empreinte, reste bon.
+        until = str(int(time.time()) + 86400)
+        secret = hashlib.sha256(f'photos-tv|{known}'.encode()).hexdigest()
+        value = until + '.' + hmac.new(secret.encode(), until.encode(), 'sha256').hexdigest()
+        name = re.search(r"COOKIE_NAME = '([^']+)'", open(os.path.join(base.ROOT, 'server', 'api.php')).read()).group(1)
+        check(f'code de {len(pin)} chiffres : appareil déjà connecté conservé', app.ask('status', headers={'Cookie': f'{name}={value}'})[1].get('authenticated'), True)
+
+    install(PIN)
+    for _ in range(4):
+        app.pin(FAUX)
+    for short in ('1', '12345', '24681'):
+        app.pin(short)
+    check('codes courts entre des codes faux : compteur inchangé', (app.pin(FAUX)[0], app.pin(FAUX)[0]), (401, 429))
+    app.forget()
+    for _ in range(4):
+        app.pin(FAUX)
+    app.pin('24681')
+    check('code court : ne remet pas le compteur à zéro', (app.pin(FAUX)[0], app.pin(FAUX)[0]), (401, 429))
+    for pin in ('246813', '2468135790'):
+        install(pin)
+        check(f'code de {len(pin)} chiffres accepté', app.pin(pin)[0], 200)
+    status, _, sent, _ = app.pin('24681357901')
+    check('code de 11 chiffres refusé', (status != 200, sent), (True, []))
+    install('1234')
+    for pin in ('1234', PIN):
+        check(f'empreinte d’exemple, code {pin} : message actuel', app.pin(pin)[1].get('error'), 'pin_not_configured')
+    with open(config, 'w') as f:
+        f.write(original)
+    app.forget()
+
+
+def hash_tools(tmp):
+    """Les deux façons de créer l'empreinte : l'outil, et la commande du guide à lancer sur le NAS."""
+    with open(os.path.join(base.ROOT, 'docs', 'INSTALLATION.md')) as f:
+        command = next((line.strip() for line in f if 'read -rs PIN' in line), 'false')
+    path = os.path.join(tmp, 'php82')
+    if not os.path.exists(path):
+        os.symlink(shutil.which('php'), path)
+    environment = {**os.environ, 'PATH': tmp + os.pathsep + os.environ['PATH']}
+    tool = lambda pin: subprocess.run(['php', os.path.join(base.ROOT, 'tools', 'make-pin-hash.php'), pin], capture_output=True, text=True)
+    guide = lambda pin: subprocess.run(['bash', '-c', command], input=pin + '\n', env=environment, capture_output=True, text=True)
+    for label, run in (('outil', tool), ('commande du guide', guide)):
+        for pin in ('246813', '2468135790'):
+            found = re.search(r'\$2y\$[^\s\']+', run(pin).stdout)
+            good = found and subprocess.run(['php', '-r', 'exit(password_verify($argv[1], $argv[2]) ? 0 : 1);', pin, found.group(0)]).returncode == 0
+            check(f'{label} : {len(pin)} chiffres, empreinte juste', bool(good), True)
+        for pin in ('', '1234', '24681', '24681357901', '24681a', '2468 13', '-24681'):
+            answer = run(pin)
+            check(f'{label} : {pin!r} refusé, avec un message', ('$2y$' in answer.stdout, (answer.stdout + answer.stderr).strip() != ''), (False, True))
+
+
 def clock(app):
     app.forget()
     app.now(30 * JOUR)
@@ -193,9 +274,9 @@ def cookies(app):
 def malformed(app):
     app.forget()
     form = {'Content-Type': 'application/x-www-form-urlencoded'}
-    bodies = [('tableau', '{"pin": ["2468"]}', {}), ('objet', '{"pin": {"a": 1}}', {}), ('nombre', '{"pin": 2468}', {}), ('vide', '{"pin": ""}', {}), ('absent', '{}', {}),
+    bodies = [('tableau', '{"pin": ["246813"]}', {}), ('objet', '{"pin": {"a": 1}}', {}), ('nombre', '{"pin": 246813}', {}), ('vide', '{"pin": ""}', {}), ('absent', '{}', {}),
               ('null', '{"pin": null}', {}), ('très long', json.dumps({'pin': '1' * 100000}), {}), ('pas du JSON', '{"pin', {}), ('aucun corps', '', {}),
-              ('formulaire, tableau', 'pin[]=2468', form)]
+              ('formulaire, tableau', 'pin[]=246813', form)]
     for label, body, headers in bodies:
         status, data, cookie, text = app.ask(body=body, headers=headers)
         leaks = [s for s in ('Warning', 'Notice', 'Fatal', 'Deprecated', '.php', app.cache) if s in text]
@@ -205,24 +286,34 @@ def malformed(app):
     check('sans code PIN : nom et version seulement', (status, sorted(data)), (200, ['app', 'authenticated', 'version']))
 
 
-def main():
-    tmp = tempfile.mkdtemp(prefix='photos-tv-test-')
+GROUPS = {'longueur': length, 'attentes': waits, 'commun': shared, 'fichier': old_file, 'adresses': hosts,
+          'origines': origins, 'cookies': cookies, 'formes': malformed, 'horloge': clock}
+
+
+def run(tmp, name):
+    """Un groupe de tests, avec sa propre application : plusieurs à la fois."""
     apps = []
     try:
-        subprocess.run(['gcc', '-shared', '-fPIC', '-o', os.path.join(tmp, 'horloge.so'), os.path.join(HERE, 'horloge.c')], check=True)
-        apps.append(App(tmp, 'simple'))
-        apps.append(App(tmp, 'noms', "'allowed_hosts' => ['photos.exemple.org']"))
-        waits(apps[0])
-        shared(apps[0])
-        old_file(apps[0])
-        hosts(*apps)
-        origins(apps[0])
-        cookies(apps[0])
-        malformed(apps[0])
-        clock(apps[0])
+        apps.append(App(tmp, name))
+        if name == 'adresses':
+            apps.append(App(tmp, 'noms', "'allowed_hosts' => ['photos.exemple.org']"))
+        GROUPS[name](*apps)
+    except Exception as error:  # un groupe interrompu est un échec, pas un arrêt des autres
+        check(f'{name} : test mené au bout', repr(error), 'oui')
     finally:
         for app in apps:
             app.process.terminate()
+
+
+def main():
+    tmp = tempfile.mkdtemp(prefix='photos-tv-test-')
+    try:
+        subprocess.run(['gcc', '-shared', '-fPIC', '-o', os.path.join(tmp, 'horloge.so'), os.path.join(HERE, 'horloge.c')], check=True)
+        threads = [threading.Thread(target=run, args=(tmp, name)) for name in sys.argv[1:] or GROUPS]
+        [t.start() for t in threads]
+        hash_tools(tmp)
+        [t.join() for t in threads]
+    finally:
         shutil.rmtree(tmp)
     print(f'\n{len(base.failures)} échec(s)' if base.failures else '\nTout est correct.')
     return 1 if base.failures else 0

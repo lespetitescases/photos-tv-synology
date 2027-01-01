@@ -198,6 +198,8 @@ const tests = {
     await press('Enter', 'ArrowUp');
     await until(() => document.getElementById('map-img').naturalWidth > 0);
     check('informations : description en texte', [/Plage <b>privée<\/b>/.test(await text('#info-list')), await page.$$eval('#info-list b', (all) => all.length)], [true, 0]);
+    check('informations : une seule partie, avec la note', [await page.$$eval('#info-list h3', (all) => all.map((el) => el.textContent)), (await text('#info-list')).includes('★★★☆☆')], [['Dans Synology Photos'], true]);
+    check('mots-clés personnels : simple texte', [(await text('#info-list')).includes('<i>mer</i>'), await page.$$eval('.info-tag.link, #info-list i', (all) => all.length)], [true, 0]);
     await page.evaluate(() => closePersonal());
     await closed();
     check('fermeture depuis le plein écran : rien ne reste', await remains(), ['', '']);
@@ -222,6 +224,38 @@ const tests = {
     await delays(0, 1);
     await closed();
     check('deux heures : diaporama arrêté, rien ne reste', [await page.evaluate(() => state.slideshow), await remains()], [false, ['', '']]);
+  },
+
+  async 'diaporama qui recommence'() {
+    await login();
+    await page.evaluate(() => { SLIDE_SECONDS.unshift(1); state.slideSeconds = 1; });
+    await openTile('Secrets');
+    await untilPhoto('plage');
+    await remote(GREEN);
+    await pick('Ce dossier seulement');
+    await until(() => state.slideshow);
+    let asked = 0;
+    page.on('request', (request) => { if (/view=alive/.test(request.url())) asked++; });
+    const first = await page.evaluate(() => state.photos.find((photo) => photo.supported && photo.name !== 'disparue.jpg').path);
+    await page.evaluate(() => { state.personal.aliveAt -= 61000; });
+    await page.waitForTimeout(1500);
+    check('premier tour : compte comme une action', asked, 1);
+    await until(() => document.getElementById('toast').textContent.startsWith('Fin du diaporama'));
+    await page.waitForFunction((path) => state.slideshow && viewerPhoto().path === path, first, { timeout: 14000 });
+    check('diaporama personnel : recommence à la première photo', await text('#viewer-error'), '');
+    await page.evaluate(() => { state.personal.aliveAt -= 61000; });
+    await page.waitForTimeout(2500);
+    check('recommencé tout seul : ne compte plus', asked, 1);
+    await delays(29);
+    check('recommencé tout seul : avertissement', [await visible('#personal-warning'), await page.evaluate(() => state.slideshow)], [true, true]);
+    await press('ArrowUp');
+    await until(() => document.getElementById('personal-warning').classList.contains('hidden'));
+    check('touche : prolonge, le diaporama continue', [asked, await page.evaluate(() => [state.slideshow, state.infoOpen, state.personal.idleEnd - performance.now() > 500000])], [2, [true, false, true]]);
+    await until(() => document.getElementById('toast').textContent.startsWith('Fin du diaporama') && !document.getElementById('toast').classList.contains('hidden'));
+    await page.waitForFunction((path) => state.slideshow && !state.ending && viewerPhoto().path === path, first, { timeout: 14000 });
+    await delays(1);
+    await closed();
+    check('10 minutes sans touche : fermé, rien ne reste', [/10 minutes/.test(await text('#toast')), await page.evaluate(() => state.slideshow), await remains()], [true, false, ['', '']]);
   },
 
   async 'images en panne ou disparues'() {
@@ -327,7 +361,7 @@ const tests = {
   const errors = [];
   for (const [name, test] of Object.entries(tests).filter(([one]) => one.includes(ONLY))) {
     context = await browser.newContext({ viewport: { width: 1920, height: 1080 }, ignoreHTTPSErrors: true });
-    for (const url of [address, `http://${BASE}/`]) await context.request.post(`${url}api.php?action=login`, { data: { pin: '2468' } });
+    for (const url of [address, `http://${BASE}/`]) await context.request.post(`${url}api.php?action=login`, { data: { pin: '246813' } });
     page = await context.newPage();
     page.on('pageerror', (error) => errors.push(`${name} : ${error.message}`));
     page.on('console', (message) => { if (/Content Security Policy/.test(message.text())) errors.push(`${name} : ${message.text()}`); });

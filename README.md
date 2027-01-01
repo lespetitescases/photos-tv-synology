@@ -19,10 +19,10 @@ son application Developer Mode, qui permet d'ajouter l'icône.
   souhaitez, et musique d'une webradio.
 - Photos en portrait redressées automatiquement.
 - Informations de prise de vue : date, appareil, réglages, lieu sur une petite
-  carte, description…
+  carte, description… Celles du fichier et celles de Synology Photos sont séparées.
 - Tri par nom ou par date.
 - En option, grâce à Synology Photos : photos de « Ce jour-là », classement par année
-  et par mois, recherche par lieu, par mot-clé ou par texte.
+  et par mois, recherche par lieu, par mot-clé, par personne ou par texte.
 - En option, en HTTPS : chacun voit son espace personnel Synology Photos avec son propre
   compte, sans que le mot de passe soit enregistré.
 - Lecture seule : les photos du NAS ne sont jamais modifiées.
@@ -50,7 +50,7 @@ son application Developer Mode, qui permet d'ajouter l'icône.
 | Haut, depuis la première rangée | Atteindre l'en-tête : chemin du dossier, boutons Explorer, Espace personnel, Diaporama et Tri |
 | Retour | Dossier parent ; à la racine, quitter l'application |
 | Bouton vert ou P | Lancer le diaporama |
-| Bouton jaune ou T | Choisir le tri ; dans une liste de [lieux ou de mots-clés](#explorer), choisir une lettre |
+| Bouton jaune ou T | Choisir le tri ; dans une liste de [lieux, de mots-clés ou de personnes](#explorer), choisir une lettre |
 | Bouton bleu ou I | Ouvrir [Explorer](#explorer), s'il est activé |
 
 Un dossier affiche d'abord 10 éléments, sous-dossiers puis photos. Les suivants
@@ -67,7 +67,7 @@ Le numéro de version de l'application est affiché en bas du dossier principal.
 |---|---|
 | Gauche, droite | Photo précédente, suivante |
 | OK, bouton vert ou P | Lancer le diaporama ou le mettre en pause |
-| Haut, bas | Ouvrir, fermer le panneau d'informations |
+| Haut, bas | Ouvrir le panneau d'informations, le faire défiler, puis le fermer ; y choisir un [mot-clé](#mots-clés-du-panneau) |
 | Bas, pendant le diaporama | Changer la [durée de chaque photo](#diaporama) |
 | Bouton bleu ou I | Ouvrir ou fermer ce panneau |
 | Bouton rouge ou M, pendant le diaporama | Couper ou remettre la [musique](#musique) |
@@ -94,28 +94,48 @@ l'en-tête, et change de photo toutes les 8 secondes, avec un fondu.
   dossier seulement, ou ce dossier et tous ses sous-dossiers. S'il ne contient que
   des sous-dossiers, leurs photos sont parcourues directement.
 - L'ordre est celui du tri choisi : photos du dossier, puis chaque sous-dossier.
-- Il part de la photo sélectionnée, sinon de la première, et s'arrête à la dernière.
+- Il part de la photo sélectionnée, sinon de la première. À la fin, il
+  [recommence au début](#à-la-dernière-photo).
 - La flèche bas, ou le bouton « 8 s » au pointeur, passe à la durée suivante : 5, 8,
   12 ou 20 secondes, puis de nouveau 5. Un message indique la durée choisie, qui
   reste mémorisée sur la TV. Si le panneau d'informations est ouvert, la flèche bas
-  le ferme.
+  agit sur lui.
 - Chaque photo affiche pendant 3 secondes, en bas à gauche, sa description si elle
   en a une et sa date de prise de vue, ou à défaut la date du fichier. Le nom du
   fichier et le numéro de la photo restent masqués.
+
+#### À la dernière photo
+
+La dernière photo reste affichée sa durée normale, puis 10 secondes de plus, avec le message
+« Fin du diaporama. Il recommence dans 10 secondes. » Sans action de votre part, le diaporama
+repart ensuite à la première photo du dossier ou de la liste, même s'il avait été lancé à
+partir d'une autre. Il recommence autant de fois que nécessaire, sans couper la musique.
+
+| Touche, pendant ces 10 secondes | Effet |
+|---|---|
+| Droite | Recommencer tout de suite, comme à tout moment sur la dernière photo |
+| Gauche | Photo précédente ; le diaporama continue |
+| OK | Pause sur la dernière photo |
+| Retour | Fermer la photo |
+| Autre touche, ou pointeur | Effet habituel, et les 10 secondes repartent de zéro |
+
+Pour l'arrêter, appuyez sur OK ou sur Retour. Si le NAS ne répond pas au moment de
+recommencer, un message s'affiche et le diaporama s'arrête. S'il n'y a qu'une seule photo,
+elle reste simplement affichée, sans message.
 
 #### Musique
 
 Le diaporama est accompagné par [Code Radio](https://coderadio.freecodecamp.org/),
 la webradio de musique instrumentale de freeCodeCamp.
 
-- Elle démarre avec le diaporama et s'arrête en pause, à la dernière photo, avec
-  Retour ou quand l'application passe en arrière-plan. À la reprise, elle repart
+- Elle démarre avec le diaporama et s'arrête en pause, avec Retour ou quand l'application passe en arrière-plan. À la reprise, elle repart
   sur le direct.
 - Le bouton rouge, la touche M ou le bouton ♪ la coupe ou la remet. Ce choix reste
   mémorisé sur la TV. Le volume se règle avec la télécommande de la TV.
 - Si la radio ne répond pas, le message « Musique indisponible, le diaporama
   continue. » s'affiche, puis l'application réessaie d'elle-même.
-- La TV a besoin d'Internet et reçoit environ 58 Mo par heure d'écoute.
+- La TV a besoin d'Internet et reçoit environ 58 Mo par heure d'écoute. Comme le diaporama
+  recommence tout seul, la musique continue tant que vous ne l'arrêtez pas.
 
 Pour choisir une autre station ou ne pas avoir de musique du tout, voyez
 [`music`](#réglages). La musique est diffusée en direct, sans enregistrement ni
@@ -132,14 +152,16 @@ Pendant le diaporama, l'application demande à la TV de ne pas lancer son
 - si aucune nouvelle photo ne s'est affichée depuis 60 secondes ;
 - après 4 heures sans toucher à la télécommande.
 
+Un diaporama qui recommence tout seul ne remet pas ces 4 heures à zéro.
+
 LG ne propose pas de réglage officiel pour cela. La méthode utilisée peut donc ne pas
 fonctionner sur certaines TV, ou s'arrêter après une mise à jour. Si la TV refuse, [un message l'indique](docs/INSTALLATION.md#économiseur-décran-pendant-le-diaporama)
 et le diaporama continue.
 
 ### Explorer
 
-Explorer retrouve les photos par date, par lieu, par mot-clé ou par texte, quel que
-soit leur dossier. Il n'apparaît qu'après
+Explorer retrouve les photos par date, par lieu, par mot-clé, par personne ou par texte,
+quel que soit leur dossier. Il n'apparaît qu'après
 [un réglage sur le NAS](docs/SYNOLOGY-PHOTOS.md). Le bouton **Explorer** de l'en-tête, le bouton bleu ou la touche I ouvre un menu :
 
 - **Ce jour-là** : photos prises le même jour les années passées, de l'année la plus
@@ -149,10 +171,11 @@ soit leur dossier. Il n'apparaît qu'après
   années non bissextiles.
 - **Par année et par mois** : années, puis mois, du plus récent au plus ancien. Les
   photos d'un mois sont dans l'ordre de prise de vue.
-- **Par lieu** et **Par mot-clé** : liste alphabétique, puis photos des plus récentes
+- **Par lieu**, **Par mot-clé** et **Par personne** : liste alphabétique, puis photos des plus récentes
   aux plus anciennes. Le bouton jaune, la touche T ou le bouton **Lettre** de l'en-tête
   va à une première lettre ; « # » regroupe les chiffres et les signes. Si deux lieux
-  portent le même nom, leur région ou leur pays est ajouté.
+  portent le même nom, leur région ou leur pays est ajouté ; deux personnes du même nom
+  sont distinguées par un numéro, comme « (2) ».
 - **Rechercher un texte** : voir [ci-dessous](#rechercher-un-texte).
 
 Le plein écran, les informations et le diaporama fonctionnent comme dans un dossier.
@@ -161,10 +184,13 @@ toute l'année. Retour revient à l'écran précédent, à la même place.
 
 - Les nombres sont précédés de « environ » : Synology Photos compte aussi des fichiers
   que l'application n'affiche pas.
-- Les listes de dates, de lieux et de mots-clés sont gardées une heure : une nouveauté
+- Les listes de dates, de lieux, de mots-clés et de personnes sont gardées une heure : une nouveauté
   peut mettre ce temps à y apparaître. Une couverture est gardée un jour.
 - Les lieux et les mots-clés sont ceux de Synology Photos ; l'application ne les modifie
   pas. Une photo sans position GPS n'est dans aucun lieu.
+- Les personnes sont celles que Synology Photos a reconnues dans l'espace partagé et
+  auxquelles vous avez donné un nom. Celles qui y sont sans nom ou masquées n'apparaissent
+  pas, et l'application ne permet ni de nommer ni de corriger un visage.
 - Les dates sont celles de Synology Photos. Une photo numérisée ou sans date de prise
   de vue peut être au mauvais endroit.
 
@@ -195,13 +221,15 @@ Synology, vous parcourez vos dossiers personnels, ou vos photos par année et pa
 faut ouvrir l'application [en HTTPS](docs/HTTPS.md).
 
 L'espace se ferme avec le bouton **Fermer l'espace personnel**, après 10 minutes sans
-action ou après 2 heures au plus, avec un avertissement 30 secondes avant. Le bouton bleu
+action ou après 2 heures au plus, avec un avertissement 30 secondes avant. Un diaporama qui
+recommence tout seul ne compte pas comme une action. Le bouton bleu
 ouvre son menu. Tout est expliqué dans le [guide](docs/ESPACE-PERSONNEL.md).
 
 ### Code PIN
 
 Saisissez-le au pavé affiché ou avec les chiffres de la télécommande, puis
-validez avec **OK**. Il n'est redemandé qu'après 30 jours sans utilisation.
+validez avec **OK**. Il a de 6 à 10 chiffres : un cercle se remplit à chaque chiffre, et la
+validation se fait toujours avec OK. Il n'est redemandé qu'après 30 jours sans utilisation.
 
 ## Fonctionnement détaillé
 
@@ -229,7 +257,10 @@ photos… ». Les dates sont ensuite conservées.
 
 ### Informations des photos
 
-Une information absente du fichier n'a pas de ligne dans le panneau.
+Le panneau a deux parties. Une information présente des deux côtés est montrée deux fois, et
+une information absente n'a pas de ligne.
+
+#### Dans le fichier
 
 | Ligne | Contenu | Source |
 |---|---|---|
@@ -244,6 +275,40 @@ Une information absente du fichier n'a pas de ligne dans le panneau.
 Les données EXIF demandent l'extension PHP `exif` ; si elle est inactive, le
 panneau le signale. Les métadonnées XMP ne sont pas lues. Les descriptions que les
 appareils inscrivent d'eux-mêmes, comme « OLYMPUS DIGITAL CAMERA », sont ignorées.
+
+#### Dans Synology Photos
+
+Cette partie apparaît si [Explorer](docs/SYNOLOGY-PHOTOS.md) est réglé sur le NAS. Elle montre
+ce que Synology Photos sait de la photo, corrections comprises : prise de vue, appareil,
+objectif, réglages, dimensions et poids, lieu, description, note en étoiles si Synology Photos
+la transmet, mots-clés et personnes.
+
+- Elle est demandée à l'ouverture du panneau et peut arriver un peu après celle du fichier.
+- Si Synology Photos ne répond pas ou n'a pas encore indexé la photo, une ligne l'indique et
+  les informations du fichier restent affichées.
+- Le texte affiché sur la photo et pendant le diaporama vient toujours du fichier.
+- Dans l'[espace personnel](docs/ESPACE-PERSONNEL.md), c'est la seule partie.
+
+Si la liste est trop longue pour l'écran, « ▼ Suite » s'affiche en bas : haut, bas ou la
+molette la font défiler, et la carte reste visible. Tout en bas, la flèche bas ferme le panneau.
+
+#### Mots-clés du panneau
+
+Un mot-clé connu de Synology Photos est un bouton, qui ouvre toutes les photos portant ce
+mot-clé, comme **Explorer › Par mot-clé**. Un mot-clé écrit seulement dans le fichier reste un
+simple texte, de même que ceux de l'espace personnel.
+
+| Touche, panneau ouvert | Effet si la photo a un mot-clé à ouvrir |
+|---|---|
+| Bas | Aller au premier mot-clé, puis à la ligne suivante, en faisant défiler la liste si besoin ; tout en bas, fermer le panneau |
+| Gauche, droite | Passer d'un mot-clé à l'autre ; si aucun n'est choisi, changer de photo |
+| Haut | Remonter, puis quitter les mots-clés |
+| OK | Ouvrir les photos du mot-clé choisi ; si aucun n'est choisi, diaporama |
+| Retour, bouton bleu | Fermer le panneau |
+
+Avec la Magic Remote, cliquez sur le mot-clé. Un diaporama en marche se met en pause dès que
+vous entrez dans les mots-clés. Depuis la liste ouverte, Retour ramène à la photo de départ,
+panneau ouvert.
 
 ### Carte
 
@@ -296,7 +361,7 @@ Ils sont dans `config.php`, sur le NAS, à partir du modèle
 | Réglage | Rôle | Par défaut |
 |---|---|---|
 | `photos_dir` | Dossier des photos | `/volume1/photo` dans le modèle |
-| `pin_hash` | Empreinte du code PIN (4 à 10 chiffres, 6 au moins conseillés, `1234` refusé) | À définir |
+| `pin_hash` | Empreinte du code PIN (6 à 10 chiffres) | À définir |
 | `cache_dir` | Dossier du cache | `cache/` |
 | `allowed_hosts` | [Autres noms acceptés en HTTP](docs/INSTALLATION.md#adresse-refusée-en-http) pour ouvrir l'application | Aucun |
 | `session_days` | Durée sans redemander le code PIN, prolongée à l'usage | 30 |
@@ -357,6 +422,11 @@ l'accès à l'un d'eux.
 - **Texte recherché.** L'application ne l'enregistre pas et ne le met pas dans l'adresse
   de la page, pour qu'il ne figure pas dans les journaux du serveur web. Il est transmis
   à Synology Photos, à l'intérieur du NAS.
+- **Personnes.** Toute personne qui a le code PIN voit la liste des noms donnés aux visages
+  dans l'espace partagé, et les noms figurent dans les informations d'une photo. Une
+  personne masquée dans Synology Photos n'est nommée nulle part. Le NAS garde cette liste dans
+  le cache, dans un fichier qui ne s'ouvre pas avec un navigateur ; après une heure, elle ne
+  sert plus et elle est effacée dès qu'Explorer est de nouveau utilisé. Un nom n'est jamais mis dans l'adresse de la page.
 - **Espace personnel.** Il est refusé en HTTP. L'identifiant, le mot de passe et le code ne
   sont écrits nulle part, et les photos personnelles n'entrent pas dans le cache du NAS.
   **Avec un compte administrateur, la session ouverte a tous les droits de ce compte** :
@@ -366,8 +436,8 @@ l'accès à l'un d'eux.
 ## Limites connues
 
 - Pas de vidéos, pas d'albums de Synology Photos.
-- La recherche porte sur un seul critère à la fois, et pas sur les personnes.
-- L'espace personnel n'a ni recherche, ni « Ce jour-là », ni tri, et ne s'ouvre que pour
+- La recherche porte sur un seul critère à la fois.
+- L'espace personnel n'a ni recherche, ni liste de personnes, ni « Ce jour-là », ni tri, et ne s'ouvre que pour
   une personne à la fois.
 - La première ouverture d'un dossier est plus lente, le temps de créer ses
   miniatures.
@@ -419,14 +489,15 @@ elles exigent le cookie obtenu avec le code PIN.
 | `logout` | | `ok` |
 | `list` | `path`, `offset`, `limit` (200 par défaut, 500 au plus), `sort` (`auto`, `name`, `date`), `order` (`asc`, `desc`), `focus` | `path`, `breadcrumb`, `folders`, `photos`, `totalFolders`, `totalPhotos`, `totalSupported`, `offset`, `hasMore`, `appVersion`, `music` (adresse du flux, vide sans musique), `explorer` (réglé ou non), `personal` (proposé ou non) |
 | `slides` | `path`, `sort`, `order`, `limit` (10 par défaut, 50 au plus), `start`, puis `folder` et `offset` | `photos` du dossier et de ses sous-dossiers, `next` : paramètres de la suite, ou `null` à la fin |
-| `info` | `path` | `taken` (`AAAA-MM-JJ` ou `null`), `description`, `details` (liste de `label` et `value`), `map`, `mapCredit`, `exifAvailable` |
+| `info` | `path` | `taken` (`AAAA-MM-JJ` ou `null`), `description`, `details` (liste de `label`, `value` et, pour les mots-clés, `tags`), `map`, `mapCredit`, `exifAvailable` |
 | `map` | `path` | Image de la carte |
 | `explore` | `view=day` avec `date`, ou `view=photos` avec `year` et `month` facultatif ; `offset`, `limit` (10 par défaut, 50 au plus) | `photos`, `next` (position suivante ou `null`) ; pour `day`, aussi `title`, `near`, `count`, `years` |
 | `explore` | `view=months` | `years` : années, mois et nombres |
 | `explore` | `view=cover` avec `year` et `month` facultatif | `cover` : première photo affichable, ou `null` |
-| `explore` | `view=places` ou `view=tags` | `places` ou `tags` : liste de `id`, `name` et `count`, par ordre alphabétique |
-| `explore` | `view=photos` avec `place` ou `tag` (un `id` de ces listes) ; `offset`, `limit` | `photos`, `next` |
-| `explore` | `view=cover` avec `place` ou `tag` | `cover` |
+| `explore` | `view=places`, `view=tags` ou `view=people` | `places`, `tags` ou `people` : liste de `id`, `name` et `count`, par ordre alphabétique |
+| `explore` | `view=photos` avec `place`, `tag` ou `person` (un `id` de ces listes) ; `offset`, `limit` | `photos`, `next` |
+| `explore` | `view=cover` avec `place`, `tag` ou `person` | `cover` |
+| `explore` | `view=info` avec `path`, et `item` facultatif (numéro donné avec la photo) | `known` (photo connue de Synology Photos), `details` (liste de `label`, `value` et, pour les mots-clés, `tags`), `links` (`id` et `name` des mots-clés à ouvrir) |
 | `explore` | `view=search` dans l'adresse, et POST JSON `{"text": "…", "offset": 0, "limit": 10}` | `photos`, `next`, `ignored` (résultats non affichables de cette page) |
 | `explore` | `view=search_check` | `ready` : vérification, une fois par jour, que Synology Photos filtre bien les recherches ; demandée à l'ouverture de l'écran de saisie |
 | `personal` | `view=login`, et POST JSON `{"account": "…", "password": "…", "otp": ""}` | `open`, `root` (premier dossier), `idle_left` et `total_left` (secondes restantes), et cookie de session |
@@ -459,16 +530,18 @@ elles exigent le cookie obtenu avec le code PIN.
 ### Essayer et tester
 
 ```bash
-./tests/run-local.sh            # http://127.0.0.1:8088/, PIN 2468, photos de test
+./tests/run-local.sh            # http://127.0.0.1:8088/, PIN 246813, photos de test
 python3 tests/test-api.py       # API
-python3 tests/test-recherche.py # recherche par lieu, mot-clé et texte ; --tv : écran
+python3 tests/test-recherche.py # recherche par lieu, mot-clé, personne et texte ; --tv : écran
 python3 tests/test-personnel.py # espace personnel ; --tv : écran
 python3 tests/test-connexion.py # code PIN et adresses acceptées
+python3 tests/test-ecran.py     # écran : code PIN, fin du diaporama, infos, mots-clés
+python3 tests/test-infos.py     # infos de Synology Photos
 bash tests/test-mise-a-jour.sh  # script de mise à jour du NAS
 ```
 
-Les cinq premiers demandent PHP avec `gd`, `exif` et `curl`, Python et Pillow ;
-`test-personnel.py` et `test-connexion.py` demandent aussi gcc, et l'option `--tv`, Node et Playwright, plus
+Les sept premiers demandent PHP avec `gd`, `exif` et `curl`, Python et Pillow ;
+`test-personnel.py` et `test-connexion.py` demandent aussi gcc, `test-ecran.py` et l'option `--tv`, Node et Playwright, plus
 openssl pour `test-personnel.py`. Le dernier demande PHP, git, curl, openssl, Python et un serveur OpenSSH,
 et se lance sans être root.
 

@@ -11,7 +11,7 @@ return [
     // Cache des miniatures (doit être inscriptible par le groupe http).
     'cache_dir' => __DIR__ . '/cache',
 
-    // Hash de VOTRE code PIN (4 à 10 chiffres, 6 au moins conseillés), à générer avec :
+    // Hash de VOTRE code PIN (6 à 10 chiffres, sinon il est refusé), à générer avec :
     //   php tools/make-pin-hash.php VOTRE_CODE
     // La valeur ci-dessous correspond au code d'exemple 1234, qui est
     // REFUSÉ par l'application : remplacez-la obligatoirement.
@@ -44,7 +44,7 @@ return [
     // reçoit cette adresse : n'y mettez ni mot de passe ni clé privée.
     // 'music' => 'https://exemple.org/flux.mp3',
 
-    // Facultatif, bouton « Explorer » (dates, lieux, mots-clés, texte) : fichier contenant
+    // Facultatif, bouton « Explorer » (dates, lieux, mots-clés, personnes, texte) : fichier contenant
     // l'identifiant et le mot de passe d'un compte DSM en consultation seule, dans un
     // dossier partagé privé, hors de « web ». Voir le guide d'installation.
     // 'synology_account' => '/volume1/photos-tv-prive/compte.txt',

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Test local : photos JPEG générées, config de test (PIN 2468), serveur PHP intégré.
+# Test local : photos JPEG générées, config de test (PIN 246813), serveur PHP intégré.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -56,7 +56,7 @@ PY
 
 ./tools/build-nas-app.sh
 mkdir -p dist/nas-app/cache
-PIN_HASH=$(php tools/make-pin-hash.php 2468 | sed -E "s/.*'pin_hash' => '([^']+)'.*/\1/")
+PIN_HASH=$(php tools/make-pin-hash.php 246813 | sed -E "s/.*'pin_hash' => '([^']+)'.*/\1/")
 cat > dist/nas-app/config.php <<EOF
 <?php
 return [
@@ -66,5 +66,5 @@ return [
     'session_days' => 30,
 ];
 EOF
-echo "Serveur de test : http://127.0.0.1:8088/  (PIN : 2468)"
+echo "Serveur de test : http://127.0.0.1:8088/  (PIN : 246813)"
 php -S 127.0.0.1:8088 -t dist/nas-app

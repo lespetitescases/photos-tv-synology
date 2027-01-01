@@ -1,8 +1,8 @@
 """Faux serveur Synology Photos, avec des données fictives : connexion, éléments par date, dossiers, mois,
-lieux, mots-clés et recherche par texte.
+lieux, mots-clés, personnes et recherche par texte.
 
 Espace personnel : d'autres comptes, chacun avec ses dossiers et ses photos, voir add_user().
-Noms et formes des réponses SYNO.Foto.* : ceux d'un vrai Synology Photos, sauf gps, address et description, supposés.
+Noms et formes des réponses SYNO.Foto.* : ceux d'un vrai Synology Photos, sauf gps, address, rating et description, supposés.
 
 Ne répond qu'aux fonctions de lecture utilisées par l'application ; toute autre demande est notée dans « refused ».
 """
@@ -20,6 +20,7 @@ ACCOUNT = 'lecture'
 # Fonctions de l'espace personnel, toutes de lecture.
 PERSONAL = {'SYNO.Foto.Browse.Folder': ('get', 'list', 'count'), 'SYNO.Foto.Browse.Item': ('count', 'get', 'list', 'list_with_filter'),
             'SYNO.Foto.Browse.Timeline': ('get',), 'SYNO.Foto.Thumbnail': ('get',)}
+FIRST_ITEM = 500  # numéro de la première photo partagée
 SIZES = {'sm': 240, 'm': 320, 'xl': 1280}
 
 
@@ -35,9 +36,10 @@ class FakeSynology(http.server.ThreadingHTTPServer):
         self.password = 'secret'
         self.folders = {}     # id -> chemin dans l'espace partagé
         self.items = []       # (dossier, nom, heure)
-        # id -> {name, country, first_level, count, items} ; items : ensemble de (dossier, nom)
-        self.groups = {'geocoding': {}, 'general_tag': {}}
+        # id -> {name, country, first_level, count, items, show} ; items : ensemble de (dossier, nom)
+        self.groups = {'geocoding': {}, 'general_tag': {}, 'person': {}}
         self.descriptions = {}  # (dossier, nom) -> texte
+        self.details = {}       # (dossier, nom) -> champs de « additional », ou de la photo elle-même
         self.users = {}         # comptes de l'espace personnel, gardés par reset()
         self.reset()
         threading.Thread(target=self.serve_forever, daemon=True).start()
@@ -55,6 +57,11 @@ class FakeSynology(http.server.ThreadingHTTPServer):
         self.login_error = 0
         self.admin = False
         self.photos_error = 0
+        self.person_error = 0       # personnes refusées, le reste marche
+        self.no_rating = False      # note inconnue de cette version : toute la demande est refusée
+        self.info_delay = 0
+        self.tags_error = 0         # liste des mots-clés refusée
+        self.ignore_folder = False  # espace personnel : dossier demandé sans effet avec la version 2
         self.only_first_range = False
         self.ignore_many = False
         self.ignore_time = False
@@ -84,7 +91,7 @@ class FakeSynology(http.server.ThreadingHTTPServer):
         self.users[name] = {'password': password, 'admin': admin, 'otp': otp, 'space': space, 'folders': {1: (0, '/')}, 'items': {}}
 
     def add_personal(self, user, path, when, **more):
-        """Photo ou vidéo de l'espace personnel ; renvoie son numéro. more : description, gps, color, missing."""
+        """Photo ou vidéo de l'espace personnel ; renvoie son numéro. more : description, gps, rating, tags, color, missing."""
         folders, parent, full = self.users[user]['folders'], 1, ''
         for part in path.split('/')[:-1]:
             full += '/' + part
@@ -102,7 +109,7 @@ class FakeSynology(http.server.ThreadingHTTPServer):
         return [sid for sid, name in self.sessions.items() if name == user]
 
     def group(self, kind, number, name, paths=(), count=None, **levels):
-        """Lieu (« geocoding ») ou mot-clé (« general_tag ») ; count remplace le nombre réel d'éléments."""
+        """Lieu (« geocoding »), mot-clé (« general_tag ») ou personne (« person », show=False : masquée) ; count remplace le nombre réel d'éléments."""
         ids = {v: k for k, v in self.folders.items()}
         items = {(ids['/' + path.rpartition('/')[0]], path.rpartition('/')[2]) for path in paths}
         self.groups[kind][number] = {'name': name, 'items': items, 'count': len(items) if count is None else count, **levels}
@@ -167,10 +174,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if name == 'SYNO.API.Auth logout 6':
             server.sessions.pop(self.sid(), None)
             return self.reply({})
-        known = {'SYNO.Foto.UserInfo me 1', 'SYNO.FotoTeam.Browse.Item list_with_filter 2', 'SYNO.FotoTeam.Browse.Folder get 2', 'SYNO.FotoTeam.Browse.Timeline get 2',
+        known = {'SYNO.Foto.UserInfo me 1', 'SYNO.FotoTeam.Browse.Item list_with_filter 2', 'SYNO.FotoTeam.Browse.Item get 2', 'SYNO.FotoTeam.Browse.Folder get 2', 'SYNO.FotoTeam.Browse.Timeline get 2',
                  # Valeurs d'un vrai Synology Photos.
                  'SYNO.FotoTeam.Browse.Item list 1',
-                 'SYNO.FotoTeam.Browse.Geocoding list 1', 'SYNO.FotoTeam.Browse.GeneralTag list 1', 'SYNO.FotoTeam.Search.Search list_item 1'}
+                 'SYNO.FotoTeam.Browse.Person list 1', 'SYNO.FotoTeam.Browse.Geocoding list 1', 'SYNO.FotoTeam.Browse.GeneralTag list 1', 'SYNO.FotoTeam.Search.Search list_item 1'}
         personal = method in PERSONAL.get(api, ())
         if name not in known and not personal:
             server.refused.append(name)
@@ -182,13 +189,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
             account = server.sessions[self.sid()]
             return self.reply({'id': 2, 'name': account, 'is_admin': server.users[account]['admin'] if account in server.users else server.admin})
         if personal:
-            return self.personal(api, method, {key: self.decoded(value) for key, value in form.items()})
+            return self.personal(api, method, version, {key: self.decoded(value) for key, value in form.items()})
         if server.photos_error:
             return self.reply(code=server.photos_error)
         params = {key: json.loads(value) for key, value in form.items()}
+        if 'rating' in params.get('additional', ()) and server.no_rating:
+            return self.reply(code=120)
+        if server.person_error and (api.endswith('Person') or 'person_id' in params):
+            return self.reply(code=server.person_error)
+        if api.endswith('Person'):
+            entries = [{'id': number, 'name': g['name'], 'item_count': g['count'], 'cover': number * 10, 'show': g.get('show', True)}
+                       for number, g in server.groups['person'].items()]
+            return self.reply({'list': entries[params['offset']:params['offset'] + min(params['limit'], 500)]})
         if api.endswith('Folder'):
-            path = server.folders.get(params['id'])
-            return self.reply({'folder': {'id': params['id'], 'name': path}}, 0 if path else 642)
+            number = params['id'] if 'id' in params else {v: k for k, v in server.folders.items()}.get(params['name'])
+            path = server.folders.get(number)
+            return self.reply({'folder': {'id': number, 'name': path}}, 0 if path else 642)
         if api.endswith('Timeline'):
             months = {}
             for _, _, when in server.items:
@@ -201,6 +217,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 entries.insert(0, {**entries[0], 'item_count': 1})
             return self.reply({'section': [{'list': entries[:1], 'limit': 1, 'offset': 0}, {'list': entries[1:], 'limit': 1, 'offset': 1}]})
         if method == 'list' and not api.endswith('Item'):
+            if server.tags_error and api.endswith('GeneralTag'):
+                return self.reply(code=server.tags_error)
             groups = server.groups['geocoding' if api.endswith('Geocoding') else 'general_tag']
             entries = [{'id': number, 'name': g['name'], 'item_count': g['count'],
                         **{key: g.get(key, '') for key in ('country', 'first_level', 'second_level') if api.endswith('Geocoding')},
@@ -210,9 +228,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if api.endswith('Search'):
             time.sleep(server.search_delay)
             return self.items([i for i in server.items if server.ignore_keyword or server.matches(i, params['keyword'])], params)
+        if method == 'get':
+            time.sleep(server.info_delay)
+            return self.items([i for n, i in enumerate(server.items) if n + FIRST_ITEM in params['id']], {'offset': 0, 'limit': 500, **params})
         if method == 'list':
             found = server.items
-            for key, kind in (('geocoding_id', 'geocoding'), ('general_tag_id', 'general_tag')):
+            if 'rating' in params.get('additional', ()):
+                return self.reply(code=120)
+            if 'folder_id' in params:
+                found = [i for i in found if i[0] == params['folder_id']]
+            for key, kind in (('geocoding_id', 'geocoding'), ('general_tag_id', 'general_tag'), ('person_id', 'person')):
                 if key in params and not server.ignore_group:
                     wanted = server.groups[kind].get(params[key], {'items': ()})['items']
                     found = [i for i in found if i[:2] in wanted]
@@ -223,6 +248,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if 'geocoding' in params:
             return self.reply({'list': []})
         ranges = [(r['start_time'], r['end_time']) for r in params['time']]
+        if any(a >= b for a, b in ranges):
+            return self.reply(code=120)
         if server.only_first_range:
             ranges = ranges[:1]
         found = [i for i in server.items if server.ignore_time or (server.ignore_many and len(ranges) > 1) or any(a <= i[2] <= b for a, b in ranges)]
@@ -247,7 +274,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return 400
         return 0 if not user['otp'] or otp == user['otp'] else 404 if otp else 403
 
-    def personal(self, api, method, params):
+    def personal(self, api, method, version, params):
         server = self.server
         account = server.sessions[self.sid()]
         time.sleep(server.personal_delay)
@@ -289,13 +316,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.reply(http=(404, '<html>404</html>'))
             return self.picture(item, SIZES[params.get('size', 'sm')])
         found = items.items()
+        if 'rating' in (params.get('additional') or []) and (server.no_rating or (method == 'list' and version == '1')):
+            return self.reply(code=120)
         if method == 'get':
             wanted = params.get('id')
             found = [i for i in found if i[0] in (wanted if isinstance(wanted, list) else [wanted])]
         elif 'folder_id' in params:
             if params['folder_id'] not in folders:
                 return self.reply(code=642)
-            found = [i for i in found if i[1]['folder'] == params['folder_id']]
+            if not (server.ignore_folder and version == '2'):
+                found = [i for i in found if i[1]['folder'] == params['folder_id']]
         if 'time' in params:
             found = [i for i in found if any(r['start_time'] <= i[1]['time'] <= r['end_time'] for r in params['time'])]
         elif 'start_time' in params:
@@ -317,6 +347,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         extra = {'description': item.get('description', ''), 'resolution': {'width': 1600, 'height': 1200}, 'orientation': 1,
                  'exif': {'camera': 'Appareil fictif', 'lens': '', 'iso': '100', 'aperture': 'F2.8', 'exposure_time': '1/250 s', 'focal_length': '50 mm'},
                  'thumbnail': Handler.thumbnail(number, item)}
+        extra['rating'] = item.get('rating', 0)
+        extra['tag'] = [{'id': n, 'name': name} for n, name in enumerate(item.get('tags', ()), 1)]
         if item.get('gps'):
             extra['gps'] = {'latitude': item['gps'][0], 'longitude': item['gps'][1]}
             extra['address'] = {'country': 'France', 'city': 'Ville fictive'}
@@ -339,8 +371,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
         found = sorted(found, key=(lambda item: item[2]) if params.get('sort_by') == 'takentime' else (lambda item: item[1]),
                        reverse=params.get('sort_direction') != 'asc')
         page = found[params['offset']:params['offset'] + min(params['limit'], 5000)]
-        self.reply({'list': [{'id': n, 'filename': name, 'filesize': 1, 'time': when, 'folder_id': folder, 'type': 'photo'}
-                             for n, (folder, name, when) in enumerate(page)]})
+        ids = {item: n + FIRST_ITEM for n, item in enumerate(self.server.items)}
+        self.reply({'list': [self.shared_entry(ids[item], item, params.get('additional') or []) for item in page]})
+
+    def shared_entry(self, number, item, wanted):
+        """Photo de l'espace partagé. Sans details, les champs sont vides, comme pour une photo sans information."""
+        server, key = self.server, item[:2]
+        entry = {'id': number, 'filename': item[1], 'filesize': 1, 'time': item[2], 'folder_id': item[0], 'type': 'photo'}
+        named = lambda kind: [{'id': k, 'name': g['name'], 'item_count': g['count'], 'show': g.get('show', True)} for k, g in server.groups[kind].items() if key in g['items']]
+        extra = {'description': server.descriptions.get(key, ''), 'tag': named('general_tag'), 'person': named('person'), 'rating': 0, 'address': {},
+                 'exif': {'camera': '', 'lens': '', 'iso': '', 'aperture': '', 'exposure_time': '', 'focal_length': ''}, **server.details.get(key, {})}
+        entry.update({k: extra[k] for k in ('filesize',) if k in extra})
+        return {**entry, **({'additional': {k: extra[k] for k in wanted if k in extra}} if wanted else {})}
 
     def sid(self):
         cookie = self.headers.get('Cookie', '')

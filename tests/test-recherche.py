@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Test automatique de la recherche par lieu, par mot-clé et par texte.
+"""Test automatique de la recherche par lieu, par mot-clé, par personne et par texte.
 
 Usage : python3 tests/test-recherche.py        API (requiert PHP avec GD, exif et curl, et Pillow)
         python3 tests/test-recherche.py --tv [texte]   écran de la TV (requiert en plus Node et Playwright)
@@ -89,6 +89,17 @@ class App(base.Server):
         tag(4, 'Zoo', ['divers/clip.mp4'])
         tag(ALL, 'Tout', [fake.folders[f].lstrip('/') + '/' + n for f, n, _ in fake.items])
 
+        person = lambda *args, **kwargs: fake.group('person', *args, **kwargs)
+        person(3, 'Zoé', ['paris/tour.jpg'])
+        person(21, 'Camille', lake[:12])
+        person(22, 'Camille', ['paris/ranch.jpg'])
+        person(23, 'Élodie', ['divers/vacances.jpg', 'divers/clip.mp4', 'lac0/disparue.jpg', '@eaDir/cachee.jpg'])
+        person(24, '<b>Bob</b>', ['paris/tour.jpg', 'paris/ranch.jpg'])
+        person(25, '', lake)
+        person(26, 'Masquée', lake, show=False)
+        person(27, 'Sans photo')
+        person(28, 'Vidéo seule', ['divers/clip.mp4'])
+
     def request(self, body=None, **params):
         """(code HTTP, réponse) ; avec body, demande POST en JSON."""
         url = f'http://{self.base}/api.php?' + urllib.parse.urlencode({'action': 'explore', **params})
@@ -160,9 +171,9 @@ def test_lists(app):
     check('lieux : relus après une heure', fake.count('Geocoding') > before[0] > 0, True)
 
     saved = fake.groups
-    fake.groups = {'geocoding': {}, 'general_tag': {}}
+    fake.groups = {'geocoding': {}, 'general_tag': {}, 'person': {}}
     app.restart()
-    check('aucun lieu, aucun mot-clé', (app.ask(view='places'), app.ask(view='tags')), ({'places': []}, {'tags': []}))
+    check('aucun lieu, aucun mot-clé, aucune personne', (app.ask(view='places'), app.ask(view='tags'), app.ask(view='people')), ({'places': []}, {'tags': []}, {'people': []}))
     fake.groups = saved
     app.restart()
 
@@ -199,6 +210,55 @@ def test_photos(app):
     check('lieu : dossier déplacé', app.everything(place=1), [])
     shutil.move(os.path.join(app.photos, 'ailleurs'), os.path.join(app.photos, 'paris'))
     app.restart()
+
+
+def test_people(app):
+    fake = app.fake
+    people = app.ask(view='people').get('people', [])
+    names = [one['name'] for one in people]
+    check('personnes : nommées seulement, ordre alphabétique, É avec E', [n for n in names if 'Camille' not in n], ['<b>Bob</b>', 'Élodie', 'Vidéo seule', 'Zoé'])
+    twins = [n for n in names if n.startswith('Camille')]
+    check('personnes : homonymes numérotés', (len(twins), len(set(twins)), any('2' in n for n in twins)), (2, 2, True))
+    check('personnes : numéro et nombre, rien d’autre', {one['id']: one['count'] for one in people} | {'clés': sorted({k for one in people for k in one})},
+          {3: 1, 21: 12, 22: 1, 23: 4, 24: 2, 28: 1, 'clés': ['count', 'id', 'name']})
+    count = fake.count('Person')
+    app.ask(view='people')
+    check('personnes : gardées en cache', (count > 0, fake.count('Person')), (True, count))
+    for name in os.listdir(app.cache):
+        if re.fullmatch(r'[0-9a-f]{64}\.php', name):
+            os.utime(os.path.join(app.cache, name), (time.time() - 3700,) * 2)
+    app.ask(view='people')
+    check('personnes : relues après une heure', fake.count('Person') > count, True)
+
+    check('personne : récentes d’abord, par pages', app.everything(person=21), app.lake[-12:])
+    check('personne : homonyme, ses propres photos', app.everything(person=22), ['paris/ranch.jpg'])
+    check('personne : sans vidéo, ni disparue, ni cachée', app.everything(person=23), ['divers/vacances.jpg'])
+    check('personne : inconnue', app.ask(view='photos', person=999999).get('photos', []), [])
+    check('personne : couverture', (app.ask(view='cover', person=21).get('cover') or {}).get('path'), 'lac2/11.jpg')
+    check('couverture : personne et mot-clé de même numéro', ((app.ask(view='cover', person=3).get('cover') or {}).get('path'), (app.ask(view='cover', tag=3).get('cover') or {}).get('path')),
+          ('paris/tour.jpg', 'divers/vacances.jpg'))
+    check('personne : sans couverture possible', app.ask(view='cover', person=28), {'cover': None})
+    for view in ('photos', 'cover'):
+        for bad in ({'person': '1 OR 1'}, {'person': ''}, {'person': -1}, {'person': '1.5'}, {'person': 10 ** 30}, {'person[]': 1}, {'person': 'Zoé'}, {'person': 21, 'tag': 1}, {'person': 21, 'place': 1}):
+            code, data = app.request(view=view, **bad)
+            check(f'{view} : valeur refusée {bad}', (code, data.get('error')), (400, 'bad_request'))
+    # Une personne sans nom ou masquée n'est pas proposée ; son numéro, deviné, ne doit rien donner de plus.
+    app.restart()
+    fake.ignore_group = True
+    check('personne : filtre ignoré par Synology Photos, rien n’est montré', app.ask(view='photos', person=21).get('error'), 'unexpected')
+    check('personne : filtre ignoré, pas de couverture', app.ask(view='cover', person=21).get('error'), 'unexpected')
+    for refusal in (105, 120, 801, 803):
+        app.restart()
+        fake.person_error = refusal
+        code, data = app.request(view='people')
+        check(f'personnes refusées (code {refusal}) : message clair', (code, data.get('error'), bool(data.get('message'))), (502, 'people_denied', True))
+        check(f'personnes refusées (code {refusal}) : le reste d’Explorer marche', (len(app.ask(view='tags').get('tags', [])), app.everything(place=1)), (4, ['paris/tour.jpg']))
+    app.restart()
+    fake.photos_error = 120
+    check('personnes : panne générale', app.request(view='people')[0], 502)
+    app.restart()
+    writes = [call for call in fake.calls if call[0].endswith('Person') and call[1] != 'list']
+    check('personnes : lecture seulement', writes, [])
 
 
 def test_search(app):
@@ -335,13 +395,14 @@ SLOW = {'sans-session': slow_without_session, 'verification': slow_check, 'video
 def test_protection(app):
     """Après tous les autres tests."""
     anonymous = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    for view in ('places', 'tags', 'search_check'):
+    for view in ('places', 'tags', 'people', 'search_check'):
         try:
             code = anonymous.open(f'http://{app.base}/api.php?action=explore&view={view}').status
         except urllib.error.HTTPError as error:
             code = error.code
         check(f'{view} : code PIN exigé', code, 401)
     app.ask(view='places')
+    app.ask(view='people')
     app.ask(view='cover', place=3)
     stored = [n for n in os.listdir(app.cache) if re.fullmatch(r'[0-9a-f]{64}(\.session)?\.php', n)]
     check('cache illisible par le navigateur', (len(stored) > 2, b''.join(anonymous.open(f'http://{app.base}/cache/{n}').read() for n in stored)), (True, b''))
@@ -362,7 +423,7 @@ def main():
         slow = [threading.Thread(target=slow_case, args=(tmp, name, run)) for name, run in SLOW.items()]
         [t.start() for t in slow]
         refused = []  # reset() vide la liste
-        for test in (test_lists, test_photos, test_search):
+        for test in (test_lists, test_photos, test_people, test_search):
             test(app)
             refused += app.fake.refused
         app.fake.refused = refused

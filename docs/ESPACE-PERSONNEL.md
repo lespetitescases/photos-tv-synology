@@ -80,18 +80,19 @@ Le plein écran, le panneau d'informations, la carte, le diaporama et la musique
 
 - Les photos sont rangées par nom dans un dossier, et par date dans un mois. Il n'y a pas
   de bouton **Tri**.
-- Les images et les informations viennent de Synology Photos. L'image mesure 1 280 pixels
+- Les images et les informations viennent de Synology Photos : le panneau n'a donc qu'une
+  partie, **Dans Synology Photos**, et ses mots-clés ne s'ouvrent pas. L'image mesure 1 280 pixels
   au plus sur son petit côté.
 - Les vidéos sont ignorées. Une photo que Synology Photos n'a pas encore préparée ne peut
   pas s'afficher.
-- Il n'y a ni albums, ni favoris, ni recherche, ni « Ce jour-là ».
+- Il n'y a ni albums, ni favoris, ni recherche, ni liste de personnes, ni « Ce jour-là ».
 
 ## Fermer
 
 | Quand | Ce qui se passe |
 |---|---|
 | Bouton **Fermer l'espace personnel**, en haut de l'écran ou dans le menu bleu | Fermeture immédiate |
-| **10 minutes** sans toucher à la télécommande | Fermeture automatique, parfois jusqu'à une minute plus tôt. Un diaporama en marche garde l'espace ouvert |
+| **10 minutes** sans toucher à la télécommande | Fermeture automatique, parfois jusqu'à une minute plus tôt. Un diaporama en marche garde l'espace ouvert jusqu'à sa dernière photo ; s'il recommence tout seul, l'espace se ferme 10 minutes après, sauf si vous touchez à la télécommande |
 | **2 heures** après la connexion | Fermeture dans tous les cas, diaporama compris |
 | Vous quittez l'application | La TV demande la fermeture, sans garantie qu'elle en ait le temps. Au pire, les délais ci-dessus s'appliquent, et l'espace ne se rouvre pas sans mot de passe |
 

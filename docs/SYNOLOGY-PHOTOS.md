@@ -1,8 +1,11 @@
 # Activer « Explorer » : relier l'application à Synology Photos
 
 Le menu **Explorer** montre les photos de **Ce jour-là**, le classement **par année et par
-mois**, et permet de chercher **par lieu**, **par mot-clé** et **par texte**. Pour cela,
+mois**, et permet de chercher **par lieu**, **par mot-clé**, **par personne** et **par texte**. Pour cela,
 l'application interroge Synology Photos, sur le NAS, avec un compte réservé à cet usage.
+
+Le même réglage ajoute au [panneau d'informations](../README.md#informations-des-photos) une
+partie **Dans Synology Photos**, et permet d'ouvrir les photos d'un mot-clé depuis ce panneau.
 
 Ce réglage est **facultatif** et se fait **une seule fois**, après
 l'[installation](INSTALLATION.md). Sans lui, le reste de l'application fonctionne et le
@@ -85,6 +88,17 @@ Autorisez ensuite ce compte dans Synology Photos :
 4. Avec **Attribuer**, donnez-lui le rôle qui permet seulement de consulter
    (**Visionneuse** dans l'aide de Synology) sur les dossiers à montrer. Un compte
    Personnalisé ne voit aucun dossier sans cette étape.
+
+> **Par personne ne demande aucun droit de plus.** L'aide de Synology réserve les albums de
+> personnes de l'espace partagé au niveau Accès complet, mais la liste que lit l'application
+> est aussi donnée à un compte Personnalisé. Si votre NAS la refuse, **n'élevez pas le compte
+> en Accès complet** : ce niveau permet de gérer tout l'espace partagé, et le mot de passe est
+> écrit en clair. Passez-vous plutôt de ce menu ; le reste d'Explorer fonctionne sans lui.
+
+Pour que **Par personne** montre quelque chose, la reconnaissance des visages doit être active
+pour l'espace partagé dans Synology Photos, et vous devez y
+[donner un nom](https://kb.synology.com/fr-fr/DSM/help/SynologyPhotos/managing_albums?version=7)
+aux personnes.
 
 ## 2. Créer le dossier partagé privé
 
@@ -285,16 +299,31 @@ premiers cas.
 | « Synology Photos ferme la session aussitôt… » | Réessayez après une minute |
 | « Réponse inattendue de Synology Photos… », « … ne filtre plus les photos par date… » ou « … ne filtre plus les photos demandées… » | Synology a peut-être changé son fonctionnement dans une mise à jour. Le reste de l'application marche toujours ; notez le message |
 
-### Lieux, mots-clés et recherche
+### Lieux, mots-clés, personnes et recherche
 
 | Ce que vous voyez | Que faire |
 |---|---|
 | « Aucun lieu… » ou « Aucun mot-clé dans Synology Photos » | Les photos visibles par le compte n'en ont pas, ou Synology Photos ne les a pas encore indexées |
 | Un lieu ou un mot-clé manque | Attendez une heure après son ajout. Une photo sans position GPS n'a pas de lieu |
+| « Aucune personne nommée… » | Donnez un nom aux visages dans l'espace partagé de Synology Photos, puis attendez une heure |
+| Une personne manque | Elle n'a pas de nom, elle est masquée dans Synology Photos, ou elle a été nommée il y a moins d'une heure |
+| « Synology Photos ne donne pas les personnes à ce compte… » | Vérifiez que la reconnaissance des visages est active et que le compte voit bien les dossiers (étape 1). Ne lui donnez pas l'Accès complet |
 | « Aucun résultat. Vérifiez les accents… » | « ete » ne trouve pas « été ». Essayez aussi un autre mot |
 | « Synology Photos a trouvé des éléments, mais l'application ne peut pas les afficher… » | Ce sont des vidéos, des formats non pris en charge ou des fichiers déplacés depuis |
 | « Recherche trop longue : arrêtée après 10 secondes… » | Réessayez, ou tapez un texte plus précis. Le reste d'Explorer continue de fonctionner |
 | « Une autre recherche est en cours… » | Attendez quelques secondes : le NAS n'en fait qu'une à la fois, même si vous avez annulé la précédente |
+
+### Informations d'une photo
+
+Si la partie **Dans Synology Photos** manque, une ligne du panneau dit pourquoi. Les
+informations du fichier restent affichées dans tous les cas.
+
+| Cause | Que faire |
+|---|---|
+| Synology Photos arrêté ou trop lent (plus de 4 secondes) | Fermez puis rouvrez le panneau ; sinon, voyez [ci-dessus](#synology-photos-ne-répond-pas) |
+| « Synology Photos ne connaît pas encore cette photo. » | Attendez qu'il ait fini de l'indexer |
+| Même message, pour tout un dossier | Dossier non autorisé pour le compte : autorisations dans Synology Photos (fin de l'étape 1) |
+| Un mot-clé ne s'ouvre pas | Il est écrit dans le fichier, mais absent de Synology Photos |
 
 ### Des photos manquent
 

@@ -57,7 +57,7 @@ class App(base.Server):
         self.ids = {}
         for path, when, more in (
                 ('racine.jpg', '2019-05-01 10:00:00', {}),
-                ('Secrets/mer.jpg', '2020-07-02 10:00:00', {'description': 'Plage <b>privée</b>', 'gps': (48.85, 2.29)}),
+                ('Secrets/mer.jpg', '2020-07-02 10:00:00', {'description': 'Plage <b>privée</b>', 'gps': (48.85, 2.29), 'rating': 3, 'tags': ['secret', '<i>mer</i>']}),
                 ('Secrets/plage.jpg', '2020-07-03 10:00:00', {}),
                 ('Secrets/film.mp4', '2020-07-04 10:00:00', {}),
                 ('Secrets/disparue.jpg', '2020-07-05 10:00:00', {'missing': True}),
@@ -127,7 +127,7 @@ class Tv:
         self.seen = []  # tout ce que le serveur a renvoyé
         self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
         if pin:
-            self.send('login', body={'pin': '2468'})
+            self.send('login', body={'pin': '246813'})
 
     def send(self, action='personal', body=None, https=True, headers=None, **params):
         """(code HTTP, en-têtes, contenu)"""
@@ -538,6 +538,24 @@ def content(app):
     check('photos d’un mois : sans la vidéo', [i for i in everything(year=2020, month=7) if i != app.ids['Secrets/disparue.jpg']], mine)
     info = next((x['info'] for x in tv.ask('photos', folder=number, limit=50)[1].get('photos', []) if x['id'] == mine[0]), {})
     check('informations', ('2020-07-02' in json.dumps(info), 'Plage <b>privée</b>' in json.dumps(info, ensure_ascii=False)), (True, True))
+    rows = lambda: {d['label']: d['value'] for x in tv.ask('photos', folder=number, limit=50)[1].get('photos', []) if x['id'] == mine[0] for d in x['info']['details']}
+    full = rows()
+    check('informations : note et mots-clés', (full.get('Note'), full.get('Mots-clés')), ('★★★☆☆', 'secret, <i>mer</i>'))
+    fake.no_rating = True
+    check('note inconnue de Synology Photos : tout le reste est là', rows(), {k: v for k, v in full.items() if k != 'Note'})
+    check('note inconnue : mois aussi', [i for i in everything(year=2020, month=7) if i != app.ids['Secrets/disparue.jpg']], mine)
+    fake.no_rating = False
+    fake.calls.clear()
+    rows()
+    check('note inconnue : refus retenu', [call for call in fake.calls if 'rating' in str(call[2].get('additional'))], [])
+    refusal = os.path.join(app.cache, 'personal-no-rating')
+    check('note inconnue : retenue par un fichier vide', os.path.exists(refusal) and os.path.getsize(refusal), 0)
+    os.unlink(refusal)
+    fake.ignore_folder = True
+    check('dossier ignoré avec la note : seulement les photos du dossier, sans note', ([i for i in everything(folder=number) if i != app.ids['Secrets/disparue.jpg']], rows().get('Note')), (mine, None))
+    fake.ignore_folder = False
+    os.unlink(refusal)
+    check('note de nouveau demandée ensuite', rows(), full)
     for w in (480, 1920):
         code, headers, data = tv.send(view='image', w=w, **app.picture('Secrets/mer.jpg'))
         check(f'image {w}', (code, headers.get('Content-Type'), data[:2]), (200, 'image/jpeg', b'\xff\xd8'))

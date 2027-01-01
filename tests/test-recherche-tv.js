@@ -1,4 +1,4 @@
-/* Test de l'écran de la TV pour la recherche par lieu, mot-clé et texte.
+/* Test de l'écran de la TV pour la recherche par lieu, mot-clé, personne et texte.
    Lancé par « python3 tests/test-recherche.py --tv », qui fournit les données et l'adresse.
    Le clavier virtuel de LG n'existe pas ici : il reste à essayer sur la TV. */
 const { chromium } = require('playwright');
@@ -60,7 +60,7 @@ async function search(text) {
 const tests = {
   async 'menu Explorer'() {
     await remote(BLUE);
-    check('menu : trois choix de plus', await texts('.menu-choice'), ['Ce jour-là', 'Par année et par mois', 'Par lieu', 'Par mot-clé', 'Rechercher un texte']);
+    check('menu : tous les choix, dans l’ordre', await texts('.menu-choice'), ['Ce jour-là', 'Par année et par mois', 'Par lieu', 'Par mot-clé', 'Par personne', 'Rechercher un texte']);
   },
 
   async 'liste des lieux'() {
@@ -157,6 +157,58 @@ const tests = {
     await openPlace('Eau');
     await untilPhotos('lac1/01.jpg');
     check('mot-clé : photos', await paths(), ['lac1/01.jpg', 'lac0/00.jpg']);
+  },
+
+  async 'personnes'() {
+    const addresses = [];
+    page.on('request', (request) => addresses.push(decodeURIComponent(request.url())));
+    await page.keyboard.press('ArrowRight');
+    const start = await focused();
+    await choose('Par personne');
+    await untilTiles('Zoé');
+    const list = await names();
+    check('personnes : liste', [list.length, list[list.length - 1]], [6, 'Zoé']);
+    check('personnes : nom affiché comme du texte', [list.includes('<b>Bob</b>'), await page.$$eval('#grid .label b', (all) => all.length)], [true, 0]);
+    check('personnes : fil d’Ariane et nombre', [/Photos.*Personnes/.test(await crumbs()), await page.$$eval('#grid .tile', (all) => all.find((t) => t.textContent.includes('Élodie')).querySelector('.sub').textContent)], [true, 'environ 4 photos']);
+    await until(() => [...document.querySelectorAll('#grid .tile')].find((t) => t.textContent.includes('Zoé')).querySelector('img') !== null);
+    await remote(YELLOW);
+    check('personnes : première lettre', (await texts('.menu-choice')).map((text) => text[0]), ['#', 'C', 'E', 'V', 'Z']);
+    await pick(/^E/);
+    check('personnes : É avec E', await focused(), 'Élodie');
+    const twin = list.find((name) => name.startsWith('Camille') && !name.includes('2'));
+    await openPlace(twin);
+    await until(() => state.explore && state.explore.view === 'person' && state.photos.length > 0);
+    check('personne : fil d’Ariane', new RegExp('Photos.*Personnes.*Camille').test(await crumbs()), true);
+    await page.keyboard.press('ArrowRight');
+    const wanted = await page.evaluate(() => state.photos[state.focusIndex].path);
+    await remote(GREEN);
+    await until(() => state.slideshow);
+    check('personne : diaporama à partir de la photo choisie', await page.evaluate(() => viewerPhoto().path), wanted);
+    await remote(BACK);
+    await remote(BACK);
+    await untilTiles('Zoé');
+    check('personnes : Retour au même endroit', await focused(), twin);
+    await remote(BACK);
+    await untilTiles('lac0');
+    check('personnes : puis dossier de départ', await focused(), start);
+    check('personnes : aucun nom dans les adresses', addresses.filter((url) => /Camille|Zoé|Élodie|Bob/.test(url)), []);
+  },
+
+  async 'personnes : aucune, ou refusées'() {
+    await page.route(/view=people/, (route) => route.fulfill({ contentType: 'application/json', body: '{"people":[]}' }));
+    await choose('Par personne');
+    await until(() => state.explore && state.explore.view === 'people');
+    check('aucune personne nommée : explique de donner les noms', /Synology Photos/.test(await page.textContent('#grid')) && /nom/i.test(await page.textContent('#grid')), true);
+    await remote(BACK);
+    await untilTiles('lac0');
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+    await page.route(/view=people/, (route) => route.fulfill({ status: 502, contentType: 'application/json', body: '{"error":"people_denied","message":"Refus <b>essai</b>"}' }));
+    await choose('Par personne');
+    await until(() => document.getElementById('toast').textContent.includes('Refus'));
+    check('personnes refusées : message en texte, écran gardé', [await toast(), (await names()).includes('lac0')], ['Refus <b>essai</b>', true]);
+    await choose('Par mot-clé');
+    await untilTiles('école');
+    check('personnes refusées : mots-clés toujours là', (await names()).length > 3, true);
   },
 
   async 'lieu vide et panne'() {
@@ -315,7 +367,7 @@ const tests = {
 (async () => {
   const browser = await chromium.launch();
   const context = await browser.newContext({ viewport: { width: 1920, height: 1080 } });
-  await context.request.post(`${ADDRESS}api.php?action=login`, { data: { pin: '2468' } });
+  await context.request.post(`${ADDRESS}api.php?action=login`, { data: { pin: '246813' } });
   const errors = [];
   for (const [name, test] of Object.entries(tests).filter(([one]) => one.includes(process.argv[3] || ''))) {
     page = await context.newPage(); // rien ne reste d'un test à l'autre

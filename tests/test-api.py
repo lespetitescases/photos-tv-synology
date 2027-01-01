@@ -83,7 +83,7 @@ class Server:
         for name in os.listdir(os.path.join(ROOT, 'server')):
             if name.endswith('.php') and name != 'config.example.php':
                 shutil.copy(os.path.join(ROOT, 'server', name), app)
-        out = subprocess.run(['php', os.path.join(ROOT, 'tools', 'make-pin-hash.php'), '2468'],
+        out = subprocess.run(['php', os.path.join(ROOT, 'tools', 'make-pin-hash.php'), '246813'],
                              capture_output=True, text=True, check=True).stdout
         pin_hash = re.search(r"'pin_hash' => '([^']+)'", out).group(1)
         with open(os.path.join(app, 'config.php'), 'w') as f:
@@ -103,7 +103,7 @@ class Server:
                 break
             except urllib.error.URLError:
                 time.sleep(.1)
-        self.opener.open(f'http://{self.base}/api.php?action=login', json.dumps({'pin': '2468'}).encode()).read()
+        self.opener.open(f'http://{self.base}/api.php?action=login', json.dumps({'pin': '246813'}).encode()).read()
 
     def get(self, **params):
         return self.opener.open(f'http://{self.base}/api.php?' + urllib.parse.urlencode(params)).read()

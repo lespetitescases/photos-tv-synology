@@ -9,6 +9,7 @@ const state = {
   pin: '',
   pinFocus: 0,            // index dans le pavé (0-11)
   path: '',
+  breadcrumb: [],         // celui du dossier affiché
   parent: null,           // chemin du dossier parent (null à la racine)
   folders: [],
   photos: [],
@@ -38,12 +39,15 @@ const state = {
   slideSeconds: 8, // une des valeurs de SLIDE_SECONDS
   advancing: false, // passage automatique à la photo suivante en cours
   slideshowTimer: null,
+  ending: false,          // dernière photo du diaporama : attente avant de recommencer
 };
 
+const PIN_MIN = 6;        // comme sur le NAS
 const PIN_KEYS = ['1','2','3','4','5','6','7','8','9','⌫','0','OK'];
 const COLUMNS = 5;
 const TEXT_SECONDS = 5;   // textes affichés sur une photo, hors diaporama
 const SLIDE_SECONDS = [5, 8, 12, 20]; // durées proposées pour le diaporama
+const RESTART_SECONDS = 10; // après la durée de la dernière photo, sans action, le diaporama recommence
 const SLIDE_TEXT_SECONDS = 3; // description et date de chaque photo du diaporama
 const TREE_KEEP = 200;    // photos gardées en mémoire par un diaporama avec sous-dossiers
 const SORTS = [
@@ -143,7 +147,7 @@ function buildPinPad() {
 function renderPin() {
   const dots = $('pin-dots');
   dots.innerHTML = '';
-  const total = Math.max(4, state.pin.length);
+  const total = Math.max(PIN_MIN, state.pin.length);
   for (let i = 0; i < total; i++) {
     const d = document.createElement('div');
     d.className = 'dot' + (i < state.pin.length ? ' filled' : '');
@@ -168,6 +172,10 @@ function pressPinKey(key) {
 
 async function submitPin() {
   if (!state.pin || submitPin.busy) return;
+  if (state.pin.length < PIN_MIN) { // le NAS le refuserait ; les chiffres tapés restent
+    $('pin-error').textContent = `Le code PIN doit avoir au moins ${PIN_MIN} chiffres. Si le vôtre est plus court, changez-le sur le NAS (voir le guide d’installation).`;
+    return;
+  }
   submitPin.busy = true;
   try {
     await api('login', {}, {
@@ -223,6 +231,7 @@ async function openFolder(path, focusPath = null, sortIndex = state.sortIndex) {
     state.totalPhotos = data.totalPhotos;
     state.totalSupported = data.totalSupported;
     state.hasMore = data.hasMore;
+    state.breadcrumb = data.breadcrumb;
     renderGallery(data.breadcrumb);
     renderVersion(data);
     setMusicUrl(data.music);
@@ -584,7 +593,7 @@ function activateFocused() {
 /* ---------------- Explorer ---------------- */
 
 /* Écrans : « day » (ce jour-là), « years », « year » (ses mois), « month », « places », « place »,
-   « tags », « tag » et « search » (résultats d'un texte). Dans l'espace personnel : « folder »,
+   « tags », « tag », « people », « person » et « search » (résultats d'un texte). Dans l'espace personnel : « folder »,
    « years », « year » et « month ».
    Chacun garde « back », pour revenir à l'écran précédent à la même position. */
 const MONTHS = ['Janvier', 'Février', 'Mars', 'Avril', 'Mai', 'Juin', 'Juillet', 'Août', 'Septembre', 'Octobre', 'Novembre', 'Décembre'];
@@ -592,12 +601,15 @@ const MONTHS = ['Janvier', 'Février', 'Mars', 'Avril', 'Mai', 'Juin', 'Juillet'
 const GROUPS = {
   places: { one: 'place', title: 'Lieux', word: 'lieu', words: 'lieux', none: 'Aucun lieu dans Synology Photos' },
   tags: { one: 'tag', title: 'Mots-clés', word: 'mot-clé', words: 'mots-clés', none: 'Aucun mot-clé dans Synology Photos' },
+  people: { one: 'person', title: 'Personnes', word: 'personne', words: 'personnes', none: 'Aucune personne nommée : donnez un nom aux visages dans Synology Photos' },
 };
+const ONE_OF = Object.fromEntries(Object.entries(GROUPS).map(([view, { one }]) => [one, view]));
 const EXPLORE_CHOICES = [
   ['Ce jour-là', () => openExplore({ view: 'day' })],
   ['Par année et par mois', () => openExplore({ view: 'years' })],
   ['Par lieu', () => openExplore({ view: 'places' })],
   ['Par mot-clé', () => openExplore({ view: 'tags' })],
+  ['Par personne', () => openExplore({ view: 'people' })],
   ['Rechercher un texte', () => openSearch()],
 ];
 
@@ -637,6 +649,7 @@ function leaveExplore() {
 function exploreBack() {
   const { back, view } = state.explore;
   if (view === 'search') openSearch();
+  else if (back && back.view === 'photo') backToPhoto(back);
   else if (back) openExplore(back);
   else if (state.personal) openMenu('Fermer l’espace personnel ?', ['Fermer', 'Rester'], -1, (index) => { if (index === 0) closePersonal(); });
   else leaveExplore();
@@ -691,7 +704,10 @@ async function openExplore(screen) {
     state.totalFolders = folders.length;
     state.totalPhotos = state.totalSupported = state.photos.length;
     state.hasMore = first !== null && first.next !== null;
-    state.explore = { ...screen, folder, years, list, next: first ? first.next : null, title: first ? first.title : '' };
+    // De quoi redessiner l'écran sans redemander les photos.
+    const summary = first && { title: first.title, count: first.count, years: first.years, ignored: first.ignored };
+    state.explore = { ...screen, folder, years, list, next: first ? first.next : null, first: summary };
+    if (state.screen === 'viewer') closeViewer();
     renderExplore(first);
     showScreen('gallery');
     setFocus(screen.focus || 0);
@@ -723,7 +739,7 @@ async function explorePhotos(screen, offset, count, wanted) {
   return result;
 }
 
-/* Une demande au NAS : photos d'un jour, d'un mois, d'un lieu, d'un mot-clé ou d'un texte. */
+/* Une demande au NAS : photos d'un jour, d'un mois, d'un lieu, d'un mot-clé, d'une personne ou d'un texte. */
 function explorePage({ view, year, month, id, text }, offset, limit) {
   if (state.personal) return personalPhotos(view === 'folder' ? { folder: id } : { year, month }, offset, limit);
   if (view === 'search') { // dans le corps de la demande : rien dans l'adresse, ni dans les journaux du NAS
@@ -779,9 +795,11 @@ function renderExplore(first) {
   } else if (group) {
     crumbs.push({ name: group.title });
     explore.meta = `${list.length} ${list.length > 1 ? group.words : group.word}`;
-  } else if (view === 'place' || view === 'tag') {
-    crumbs.push({ name: GROUPS[explore.back.view].title, open: () => openExplore(explore.back) }, { name });
-    explore.meta = about(explore.count);
+  } else if (ONE_OF[view]) {
+    // Ouvert depuis une photo : la liste complète n'a pas encore été lue.
+    const all = explore.back.view === 'photo' ? { view: ONE_OF[view] } : explore.back;
+    crumbs.push({ name: GROUPS[ONE_OF[view]].title, open: () => openExplore(all) }, { name });
+    explore.meta = explore.count ? about(explore.count) : '';
   } else if (view === 'search') {
     crumbs.push({ name: `Résultats pour « ${text} »` });
     explore.meta = '';
@@ -1079,7 +1097,7 @@ async function personalAction(now = false) {
 function watchPersonal() {
   const { personal } = state;
   if (!personal) return;
-  if (state.slideshow && !document.hidden) personalAction();
+  if (state.slideshow && !document.hidden && !personal.looped) personalAction();
   const left = (end) => Math.ceil((end - performance.now()) / 1000);
   const [idle, total] = [left(personal.idleEnd), left(personal.totalEnd)];
   if (Math.min(idle, total) <= 0) {
@@ -1096,7 +1114,8 @@ function watchPersonal() {
 
 /* Pendant l'avertissement, la touche garde la session ouverte et ne fait rien d'autre. */
 function personalInput(event) {
-  if (!state.personal) return;
+  if (!state.personal || event !== lastAction) return;
+  state.personal.looped = false;
   const { warning } = state.personal;
   personalAction(warning);
   if (!warning || event.type === 'mousemove' || event.type === 'wheel') return;
@@ -1139,6 +1158,7 @@ function wipePersonal(message) {
   state.totalFolders = state.totalPhotos = state.totalSupported = 0;
   saver.photoPath = null;
   for (const id of ['caption-text', 'caption-date', 'viewer-counter', 'viewer-error', 'info-name', 'info-list', 'info-note', 'map-note', 'menu-list', 'breadcrumb', 'gallery-meta']) $(id).textContent = '';
+  infoShown = [];
   resetGrid();
   showScreen('gallery');
   openFolder(folder.path, folder.focus).then(() => toast(message, 6));
@@ -1189,7 +1209,8 @@ function startPersonalTree() {
     const queue = [...(await personalFolders(id, wanted)).map((folder) => folder.id), ...rest];
     return { ...data, next: queue.length ? { queue, offset: 0 } : null };
   };
-  openTree(load, { queue: [state.explore.id], offset: focused ? focused.at : 0 }, 'Aucune photo à afficher dans ce dossier ni ses sous-dossiers.');
+  const first = { queue: [state.explore.id], offset: 0 };
+  openTree(load, focused ? { ...first, offset: focused.at } : first, first, 'Aucune photo à afficher dans ce dossier ni ses sous-dossiers.');
 }
 
 /* ---- Images de la grille ---- */
@@ -1260,11 +1281,14 @@ function loadTree(tree) {
   return tree.promise;
 }
 
+/* Diaporama affiché, ou celui qui va le remplacer pour recommencer au début. */
+function treeWanted(tree) { return state.tree === tree || (state.tree !== null && state.tree.restart === tree); }
+
 async function fetchTree(tree) {
   try {
-    while (tree.next !== null && state.tree === tree) {
+    while (tree.next !== null && treeWanted(tree)) {
       const data = await tree.load(tree.next);
-      if (state.tree !== tree) return false; // diaporama quitté
+      if (!treeWanted(tree)) return false; // diaporama quitté
       tree.next = data.next;
       tree.photos.push(...data.photos);
       if (data.photos.length > 0) return true;
@@ -1272,7 +1296,7 @@ async function fetchTree(tree) {
       await new Promise((resolve) => setTimeout(resolve, 200)); // longue suite de dossiers vides
     }
   } catch (err) {
-    if (state.tree === tree) toast(err.message || 'Erreur de chargement.');
+    if (treeWanted(tree)) toast(err.message || 'Erreur de chargement.');
   }
   return false;
 }
@@ -1448,21 +1472,186 @@ function showInfo(photo) {
   $('caption-date').textContent = text && date ? ` · ${date}` : date;
 
   $('info-name').textContent = photo.name;
-  const list = $('info-list');
-  list.innerHTML = '';
-  for (const { label, value } of (info ? info.details : [])) {
-    const dt = document.createElement('dt');
-    dt.textContent = label;
-    const dd = document.createElement('dd');
-    dd.textContent = value;
-    list.append(dt, dd);
-  }
+  renderInfoList(photo);
   $('info-note').textContent = failed ? 'Informations indisponibles.'
     : !info ? 'Lecture des informations…'
       : !info.exifAvailable ? 'Extension PHP « exif » inactive sur le NAS : date, appareil et réglages ne peuvent pas être lus.'
         : '';
   renderMap(photo);
+  wantSynology(photo);
   showSlideText();
+}
+
+/* Deux parties : ce que contient le fichier, puis ce que sait Synology Photos. Les photos de l'espace
+   personnel n'ont que la seconde, car l'application ne lit pas leurs fichiers. */
+function renderInfoList(photo) {
+  const { info, synology } = photo;
+  const shown = [photo, info, synology, photo.synologyError];
+  if (infoShown.length && shown.every((value, i) => value === infoShown[i])) return; // garde le mot-clé choisi
+  const samePhoto = infoShown[0] === photo;
+  infoShown = shown;
+  const list = $('info-list');
+  const { scrollTop } = list;
+  const chosen = samePhoto && tagCursor.inside ? infoTags()[tagCursor.index] : null;
+  const key = chosen && `${chosen.dataset.part} ${chosen.textContent}`;
+  list.innerHTML = '';
+  if (!samePhoto) tagCursor = { index: -1, inside: false };
+  if (info) {
+    const links = new Map(((synology && synology.links) || []).map(({ name, id }) => [name, id]));
+    if (photo.thumb) infoPart(list, 'Dans Synology Photos', info.details, links);
+    else {
+      infoPart(list, 'Dans le fichier', info.details, links);
+      if (state.explorer) {
+        infoPart(list, 'Dans Synology Photos', synology ? synology.details : [], links,
+          photo.synologyError || (!synology ? '' : !synology.known ? 'Synology Photos ne connaît pas encore cette photo.' : synology.details.length ? '' : 'Aucune information.'));
+        if (!synology && !photo.synologyError) infoLine(list, 'p', 'Lecture…', 'info-wait');
+      }
+    }
+  }
+  list.scrollTop = samePhoto ? scrollTop : 0;
+  if (key) tagCursor.index = infoTags().findIndex((tag) => `${tag.dataset.part} ${tag.textContent}` === key);
+  renderTagCursor();
+  showInfoMore();
+}
+
+/* « Suite » en bas de la liste, tant qu'il reste quelque chose à lire. */
+function showInfoMore() {
+  const list = $('info-list');
+  list.classList.toggle('more', list.scrollHeight - list.clientHeight - list.scrollTop > 8);
+}
+
+function infoLine(parent, name, text, className = '') {
+  const el = document.createElement(name);
+  el.textContent = text;
+  el.className = className;
+  parent.appendChild(el);
+  return el;
+}
+
+function infoPart(list, title, details, links, note = '') {
+  infoLine(list, 'h3', title);
+  const rows = infoLine(list, 'dl', '');
+  for (const { label, value, tags } of details) {
+    infoLine(rows, 'dt', label);
+    if (!tags || !tags.some((name) => links.has(name))) { infoLine(rows, 'dd', value); continue; }
+    const dd = infoLine(rows, 'dd', '', 'info-tags');
+    for (const name of tags) {
+      const tag = infoLine(dd, 'span', name, links.has(name) ? 'info-tag link' : 'info-tag');
+      if (!links.has(name)) continue;
+      tag.dataset.part = title;
+      tag.addEventListener('click', () => openTag({ id: links.get(name), name }));
+      tag.addEventListener('mouseenter', () => { tagCursor = { index: infoTags().indexOf(tag), inside: true }; renderTagCursor(); });
+      tag.addEventListener('mouseleave', () => { tagCursor.inside = false; renderTagCursor(); });
+    }
+  }
+  if (note) infoLine(list, 'p', note, 'info-missing');
+}
+
+/* Partie « Synology Photos » : demandée seulement fenêtre ouverte, et pour la photo sur laquelle on s'arrête. */
+const SYNOLOGY_WAIT_MS = 400;
+let synologyTimer = null;
+let synologyAbort = null;
+function wantSynology(photo) {
+  clearTimeout(synologyTimer);
+  if (synologyAbort && synologyAbort.photo !== photo) { synologyAbort.abort(); synologyAbort = null; }
+  if (!state.infoOpen || !state.explorer || !photo || photo.thumb || photo.synology || synologyAbort) return;
+  synologyTimer = setTimeout(() => loadSynology(photo), SYNOLOGY_WAIT_MS);
+}
+
+async function loadSynology(photo) {
+  const request = new AbortController();
+  request.photo = photo;
+  synologyAbort = request;
+  photo.synologyError = '';
+  try {
+    photo.synology = await api('explore', { view: 'info', path: photo.path, ...(photo.item ? { item: photo.item } : {}) }, { signal: request.signal });
+  } catch (err) {
+    if (request.signal.aborted) return;
+    photo.synologyError = err.message || 'Synology Photos ne répond pas.'; // nouvel essai à la prochaine ouverture
+  }
+  if (synologyAbort === request) synologyAbort = null;
+  if (viewerPhoto() === photo) renderInfoList(photo);
+}
+
+/* ---- Mots-clés de la fenêtre d'infos ---- */
+
+let infoShown = [];
+let tagCursor = { index: -1, inside: false }; // dernier mot-clé atteint ; « inside » : il est choisi
+const INFO_SCROLL = 260;
+
+function infoTags() { return [...document.querySelectorAll('#info-list .info-tag.link')]; }
+
+function renderTagCursor() {
+  infoTags().forEach((tag, i) => tag.classList.toggle('focused', tagCursor.inside && i === tagCursor.index));
+}
+
+function tagVisible(tag) {
+  const [box, view] = [tag.getBoundingClientRect(), $('info-list').getBoundingClientRect()];
+  return box.top >= view.top - 1 && box.bottom <= view.bottom + 1;
+}
+
+function chooseTag(index) {
+  tagCursor = { index, inside: true };
+  renderTagCursor();
+  infoTags()[index].scrollIntoView({ block: 'nearest' });
+  if (state.slideshow) { stopSlideshow(); toast('Diaporama en pause.'); }
+}
+
+/* ▼ et ▲ : ligne de mots-clés suivante si elle est à l'écran, sinon la liste défile. Renvoie false s'il n'y a plus rien. */
+function moveInfo(direction) {
+  const tags = infoTags();
+  const list = $('info-list');
+  const { index, inside } = tagCursor;
+  const top = (i) => tags[i].offsetTop;
+  let next = -1;
+  if (direction > 0) next = index < 0 ? (tags.length ? 0 : -1) : tags.findIndex((_, i) => i > index && top(i) > top(index));
+  else if (index >= 0 && !inside) next = index; // remonte sur le dernier mot-clé quitté
+  else if (index >= 0) next = tags.findIndex((tag, i) => i < index && top(i) < top(index) && !tags.some((_, j) => j < index && top(j) > top(i) && top(j) < top(index)));
+  const before = list.scrollTop;
+  if (next < 0 || !tagVisible(tags[next])) list.scrollTop += direction * INFO_SCROLL;
+  if (next >= 0 && tagVisible(tags[next])) { chooseTag(next); return true; }
+  const moved = Math.abs(list.scrollTop - before) >= 1;
+  if (inside) {
+    tagCursor = { index: direction < 0 && next < 0 ? -1 : index, inside: false };
+    renderTagCursor();
+    return moved || direction < 0;
+  }
+  return moved;
+}
+
+function sideTag(delta) {
+  const index = tagCursor.index + delta;
+  if (infoTags()[index]) chooseTag(index);
+}
+
+/* Photos du mot-clé. Retour ramène à la photo de départ, telle qu'on l'a quittée, sans rien redemander au NAS. */
+async function openTag({ id, name }) {
+  if (state.exploring) return;
+  const photo = viewerPhoto();
+  stopSlideshow();
+  const { path, parent, folders, photos, totalFolders, totalPhotos, totalSupported, hasMore, explore, tree, viewerIndex, focusIndex, breadcrumb, sortIndex } = state;
+  const from = { view: 'photo', photo, scroll: $('info-list').scrollTop, tag: tagCursor.index,
+    saved: { path, parent, folders, photos, totalFolders, totalPhotos, totalSupported, hasMore, explore, tree, viewerIndex, focusIndex, breadcrumb, sortIndex } };
+  await openExplore({ view: 'tag', id, name, back: from });
+}
+
+function backToPhoto({ photo, scroll, tag, saved }) {
+  cancelExplore();
+  state.openSeq++;
+  const sorted = saved.sortIndex === state.sortIndex;
+  Object.assign(state, saved, { sortIndex: state.sortIndex, folderToken: {}, loadPromise: null, hasMore: saved.hasMore && (sorted || saved.explore !== null) });
+  if (state.explore) renderExplore({ ...state.explore.first, photos: state.photos });
+  else renderGallery(state.breadcrumb);
+  showScreen('gallery');
+  setFocus(saved.focusIndex);
+  openViewer(saved.viewerIndex);
+  setInfoOpen(true);
+  $('info-list').scrollTop = scroll;
+  if (infoTags()[tag]) chooseTag(tag);
+  // La TV peut montrer de mémoire une photo effacée entre-temps : seul le NAS le sait.
+  api('info', { path: photo.path }).catch((err) => {
+    if (err.status === 404 && state.screen === 'viewer' && viewerPhoto() === photo) { closeViewer(); toast('Cette photo n’est plus disponible.'); }
+  });
 }
 
 /* Carte du lieu : demandée au NAS seulement quand le panneau est ouvert. */
@@ -1495,8 +1684,13 @@ function setupMap() {
 function setInfoOpen(open) {
   state.infoOpen = open;
   $('viewer-screen').classList.toggle('info', open);
+  if (open) $('info-list').scrollTop = 0; // le navigateur garde sinon la position d'avant la fermeture
+  tagCursor = { index: -1, inside: false };
+  renderTagCursor();
   const photo = viewerPhoto();
   if (photo) renderMap(photo);
+  wantSynology(photo);
+  if (open) showInfoMore();
 }
 
 function neighbourIndex(delta) {
@@ -1520,8 +1714,13 @@ async function moveViewer(delta, fade = false) {
     if (state.screen !== 'viewer' || state.viewerIndex !== from || state.folderToken !== token || state.tree !== tree) return;
     if (next === null && viewerHasMore()) { stopSlideshow(); return; } // échec déjà signalé
   }
+  if (next === null && delta > 0 && state.slideshow) {
+    if (fade) waitRestart(); // arrivé seul à la fin
+    else await restartSlideshow();
+    return;
+  }
   if (next === null) {
-    toast(state.slideshow ? 'Fin du diaporama.' : delta > 0 ? 'Dernière photo du dossier.' : 'Première photo du dossier.');
+    toast(delta > 0 ? 'Dernière photo du dossier.' : 'Première photo du dossier.');
     stopSlideshow();
     return;
   }
@@ -1578,17 +1777,18 @@ function startTreeSlideshow() {
   const focused = focusedPhoto();
   const { path } = state;
   const { sort, order } = SORTS[state.sortIndex];
-  return openTree((next) => api('slides', { path, sort, order, limit: PAGE_SIZE, ...next }), focused ? { start: focused.path } : {},
+  const first = {};
+  return openTree((next) => api('slides', { path, sort, order, limit: PAGE_SIZE, ...next }), focused ? { start: focused.path } : first, first,
     'Aucune photo à afficher dans ce dossier ni ses sous-dossiers.');
 }
 
 function startYearSlideshow(year) {
-  return openTree((offset) => (state.personal ? personalPhotos({ year }, offset, PAGE_SIZE) : api('explore', { view: 'photos', year, offset, limit: PAGE_SIZE })), 0, 'Aucune photo à afficher pour cette année.');
+  return openTree((offset) => (state.personal ? personalPhotos({ year }, offset, PAGE_SIZE) : api('explore', { view: 'photos', year, offset, limit: PAGE_SIZE })), 0, 0, 'Aucune photo à afficher pour cette année.');
 }
 
-/* Diaporama chargé au fur et à mesure par load(next), à partir de la position next. */
-async function openTree(load, next, emptyMessage) {
-  const tree = { load, next, photos: [], dropped: 0, promise: null };
+/* Diaporama chargé au fur et à mesure par load(next), à partir de la position next ; « first » est celle du début. */
+async function openTree(load, next, first, emptyMessage) {
+  const tree = { load, next, first, whole: next === first, photos: [], dropped: 0, promise: null, restart: null };
   const token = state.folderToken;
   state.tree = tree;
   toast('Recherche des photos…');
@@ -1603,12 +1803,13 @@ async function openTree(load, next, emptyMessage) {
   startSlideshow();
 }
 
-/* Un lieu, un mot-clé ou un texte peut donner des milliers de photos : le diaporama continue à partir
+/* Un lieu, un mot-clé, une personne ou un texte peut donner des milliers de photos : le diaporama continue à partir
    des photos déjà chargées, sans ajouter les suivantes à la grille, et oublie les plus anciennes. */
 function detachSlideshow() {
   const { explore } = state;
-  if (state.tree || !explore || !(state.personal || ['place', 'tag', 'search'].includes(explore.view))) return;
-  state.tree = { load: (offset) => explorePage(explore, offset, PAGE_SIZE), next: explore.next, photos: state.photos.slice(), dropped: 0, promise: null };
+  if (state.tree || !explore || !(state.personal || (ONE_OF[explore.view] || explore.view === 'search'))) return;
+  state.tree = { load: (offset) => explorePage(explore, offset, PAGE_SIZE), next: explore.next, first: 0, whole: true,
+    photos: state.photos.slice(), dropped: 0, promise: null, restart: null };
 }
 
 function startSlideshow() {
@@ -1635,11 +1836,13 @@ function changeSlideSeconds() {
   state.slideSeconds = SLIDE_SECONDS[(SLIDE_SECONDS.indexOf(state.slideSeconds) + 1) % SLIDE_SECONDS.length];
   try { localStorage.setItem('photos-tv-slide-seconds', String(state.slideSeconds)); } catch (err) { /* choix gardé jusqu'à la fermeture */ }
   $('viewer-time').textContent = `${state.slideSeconds} s`;
-  toast(`Diaporama : ${state.slideSeconds} secondes par photo`);
-  if (!state.advancing) scheduleSlideshow(); // sinon relancé dès que la photo suivante est affichée
+  toast(`Diaporama : ${state.slideSeconds} secondes par photo`
+    + (state.ending ? `. Il recommence dans ${RESTART_SECONDS} secondes.` : ''), state.ending ? RESTART_SECONDS : undefined);
+  if (!state.advancing && !state.ending) scheduleSlideshow(); // sinon relancé dès que la photo suivante est affichée
 }
 
 function scheduleSlideshow() {
+  clearEnding();
   clearTimeout(state.slideshowTimer);
   if (!state.slideshow) return;
   state.slideshowTimer = setTimeout(async () => {
@@ -1651,7 +1854,93 @@ function scheduleSlideshow() {
   }, state.slideSeconds * 1000);
 }
 
+/* ---- Fin du diaporama ---- */
+
+/* Dernière photo, sa durée terminée : encore 10 secondes, puis retour au début. Toute action fait repartir ces 10 secondes. */
+function waitRestart() {
+  if (onlyPhoto()) { loopedAlone(); return; } // rien à recommencer : elle reste affichée
+  clearTimeout(state.slideshowTimer);
+  state.ending = true;
+  toast(`Fin du diaporama. Il recommence dans ${RESTART_SECONDS} secondes.`, RESTART_SECONDS);
+  state.slideshowTimer = setTimeout(async () => {
+    if (document.hidden) { waitRestart(); return; } // application en arrière-plan : ne rien demander au NAS
+    const timer = state.slideshowTimer;
+    clearEnding();
+    loopedAlone();
+    state.advancing = true;
+    await restartSlideshow(true);
+    state.advancing = false;
+    if (timer === state.slideshowTimer) scheduleSlideshow(); // sinon déjà relancé par une touche
+  }, RESTART_SECONDS * 1000);
+}
+
+function clearEnding() {
+  if (!state.ending) return;
+  state.ending = false;
+  hideToast();
+}
+
+/* Espace personnel : un diaporama qui tourne seul ne repousse plus la fermeture, jusqu'à la prochaine action. */
+function loopedAlone() {
+  if (state.personal) state.personal.looped = true;
+}
+
+/* Les premières photos sont-elles encore en mémoire ? */
+function startKept() { return !state.tree || (state.tree.whole && state.tree.dropped === 0); }
+function onlyPhoto() { return startKept() && !viewerHasMore() && supportedIndexes().length === 1; }
+
+/* Revient à la première photo du dossier ou de la liste, même si le diaporama a commencé plus loin. */
+async function restartSlideshow(fade = false) {
+  if (state.moving || onlyPhoto()) return;
+  const { tree } = state;
+  if (!startKept()) {
+    // La photo affichée reste en place tant que les premières ne sont pas arrivées.
+    const again = { ...tree, next: tree.first, whole: true, photos: [], dropped: 0, promise: null, restart: null };
+    const ready = () => again.photos.some((photo) => photo.supported);
+    tree.restart = again;
+    state.moving = true;
+    while (!ready() && await loadTree(again));
+    state.moving = false;
+    tree.restart = null;
+    if (state.tree !== tree || state.screen !== 'viewer' || !state.slideshow) return; // quitté ou mis en pause
+    if (!ready()) {
+      if (again.next === null) toast('Aucune photo à afficher.'); // sinon, échec déjà signalé
+      stopSlideshow();
+      return;
+    }
+    state.tree = again;
+  } else {
+    // Rien à recharger : vérifier que le NAS répond, pour ne pas tourner sans fin sur des photos en erreur.
+    state.moving = true;
+    const failure = await api('status').then(() => '', (err) => (err.status ? err.message : 'NAS injoignable.'));
+    state.moving = false;
+    if (state.tree !== tree || state.screen !== 'viewer' || !state.slideshow) return;
+    if (failure) { toast(failure); stopSlideshow(); return; }
+  }
+  state.viewerIndex = supportedIndexes()[0];
+  await renderViewer(fade);
+}
+
+/* Dernière action réelle : Chromium signale aussi un mouvement quand l'écran change sous un pointeur immobile. */
+let lastAction = null;
+let pointerAt = '';
+function setupActions() {
+  const acted = (event) => {
+    if (event.type === 'mousemove') {
+      const at = `${event.screenX},${event.screenY}`;
+      if (at === pointerAt) return;
+      pointerAt = at;
+    }
+    lastAction = event;
+    if (state.ending) waitRestart();
+  };
+  for (const type of ['keydown', 'mousemove', 'mousedown', 'click', 'wheel']) {
+    document.addEventListener(type, acted, { capture: true, passive: true });
+  }
+}
+
 function stopSlideshow() {
+  clearEnding();
   state.slideshow = false;
   clearTimeout(state.slideshowTimer);
   updateMusic();
@@ -1787,7 +2076,7 @@ const saver = {
 };
 
 function setupSaver() {
-  const active = () => { saver.remoteAt = performance.now(); };
+  const active = (event) => { if (event === lastAction) saver.remoteAt = performance.now(); };
   for (const type of ['keydown', 'mousemove', 'mousedown', 'wheel']) {
     document.addEventListener(type, active, { capture: true, passive: true });
   }
@@ -1853,6 +2142,7 @@ function toggleSlideshow() {
 }
 
 function stepViewer(delta) {
+  clearEnding();
   moveViewer(delta);
   scheduleSlideshow(); // la durée repart de zéro
 }
@@ -1897,6 +2187,7 @@ function setupViewerPointer() {
   $('viewer-next').addEventListener('click', () => stepViewer(1));
   $('viewer-info').addEventListener('click', () => setInfoOpen(!state.infoOpen));
   $('viewer-time').addEventListener('click', changeSlideSeconds);
+  $('info-list').addEventListener('scroll', showInfoMore, { passive: true });
   $('viewer-close').addEventListener('click', closeViewer);
 }
 
@@ -1974,11 +2265,16 @@ document.addEventListener('keydown', (event) => {
 
   if (state.screen === 'viewer') {
     wakeTexts();
-    if (code === 37) stepViewer(-1);
+    if (isBack && cancelExplore()) { event.preventDefault(); return; } // mot-clé en cours d'ouverture
+    const onTag = state.infoOpen && tagCursor.inside;
+    if (onTag && (code === 37 || code === 39)) sideTag(code - 38);
+    else if (onTag && isOk) infoTags()[tagCursor.index].click();
+    else if (state.infoOpen && code === 38) moveInfo(-1);
+    else if (state.infoOpen && code === 40) { if (!moveInfo(1)) setInfoOpen(false); }
+    else if (code === 37) stepViewer(-1);
     else if (code === 39) stepViewer(1);
     else if (code === 38) setInfoOpen(true);
-    else if (code === 40 && state.slideshow && !state.infoOpen) changeSlideSeconds();
-    else if (code === 40) setInfoOpen(false);
+    else if (code === 40 && state.slideshow) changeSlideSeconds();
     else if (isBlue) setInfoOpen(!state.infoOpen);
     else if (isRed) toggleMusic();
     else if (isOk || isGreen) toggleSlideshow();
@@ -1992,6 +2288,7 @@ document.addEventListener('keydown', (event) => {
 /* ---------------- Démarrage ---------------- */
 
 (async function init() {
+  setupActions(); // avant les autres, qui utilisent lastAction
   buildPinPad();
   setupViewerPointer();
   setupGridScroll();

@@ -1,6 +1,6 @@
 <?php
 /*
- * « Explorer » : photos par date, par lieu, par mot-clé ou par texte, à partir de
+ * « Explorer » : photos par date, par lieu, par mot-clé, par personne ou par texte, à partir de
  * l'index de Synology Photos.
  * Chargé par api.php après le code PIN ; ouvert directement, ce fichier ne fait rien.
  *
@@ -10,20 +10,28 @@
 declare(strict_types=1);
 
 const SYNOLOGY_SEARCH = 'SYNO.FotoTeam.Search.Search';
+const SYNOLOGY_PEOPLE = 'SYNO.FotoTeam.Browse.Person';
 // Seules fonctions appelables. Aucune n'écrit dans Synology Photos.
 const SYNOLOGY_READ_ONLY = [
     'SYNO.API.Info' => ['query'],
     'SYNO.API.Auth' => ['login', 'logout'],
     'SYNO.Foto.UserInfo' => ['me'],
-    'SYNO.FotoTeam.Browse.Item' => ['list', 'list_with_filter'],
+    'SYNO.FotoTeam.Browse.Item' => ['get', 'list', 'list_with_filter'],
     'SYNO.FotoTeam.Browse.Folder' => ['get'],
     'SYNO.FotoTeam.Browse.Timeline' => ['get'],
     'SYNO.FotoTeam.Browse.Geocoding' => ['list'],
     'SYNO.FotoTeam.Browse.GeneralTag' => ['list'],
+    SYNOLOGY_PEOPLE => ['list'],
     SYNOLOGY_SEARCH => ['list_item'],
 ];
 // Durée totale d'une demande de la TV, reconnexion comprise (secondes).
 const SYNOLOGY_SECONDS = 10.0;
+// Informations d'une photo : réponse courte, ou rien. Un dépassement ne met pas « Explorer » en pause.
+const SYNOLOGY_INFO_SECONDS = 4.0;
+const SYNOLOGY_NO_RATING_AGE = 86400;
+const SYNOLOGY_INFO = ['description', 'tag', 'exif', 'resolution', 'gps', 'address', 'rating', 'person'];
+// Garde-fou : éléments d'un dossier lus au plus pour y retrouver une photo.
+const SYNOLOGY_FIND_MAX = 5000;
 // Au-delà, une recherche longue rend la main : la TV la poursuit avec une nouvelle demande.
 const SYNOLOGY_STEP_SECONDS = 4.0;
 // Après un échec, ne plus essayer pendant ce temps (secondes).
@@ -36,12 +44,13 @@ const SYNOLOGY_FOLDER_RECHECK = 600;
 const SYNOLOGY_PAGE = 500;
 // Garde-fou : photos retenues au plus pour « Ce jour-là ».
 const SYNOLOGY_DAY_MAX = 5000;
-// Garde-fou : pages lues au plus pour la liste des lieux ou des mots-clés.
+// Garde-fou : pages lues au plus pour la liste des lieux, des mots-clés ou des personnes.
 const SYNOLOGY_LIST_PAGES = 20;
-// Lieux et mots-clés : fonction qui les liste, et paramètre qui en choisit un.
+// Lieux, mots-clés et personnes : fonction qui les liste, et paramètre qui en choisit un.
 const SYNOLOGY_GROUPS = [
     'place' => ['SYNO.FotoTeam.Browse.Geocoding', 'geocoding_id'],
     'tag' => ['SYNO.FotoTeam.Browse.GeneralTag', 'general_tag_id'],
+    'person' => [SYNOLOGY_PEOPLE, 'person_id'],
 ];
 // Numéro et texte qui ne peuvent rien donner : servent à vérifier que Synology Photos en tient compte.
 const SYNOLOGY_NO_ID = 2147483647;
@@ -174,6 +183,7 @@ final class SynologyPhotos
     private array $session;
     private bool $renewed = false;
     private bool $timedOut = false; // dernière demande : connexion établie, mais réponse trop lente
+    private float $seconds = SYNOLOGY_SECONDS;
     private ?CurlHandle $curl = null;
     private ?array $folders = null;
     private bool $foldersChanged = false;
@@ -209,6 +219,12 @@ final class SynologyPhotos
         return microtime(true) - $this->asked;
     }
 
+    /** Demande facultative : peu de temps, et une lenteur n'arrête pas les autres écrans. */
+    public function beQuick(): void
+    {
+        $this->seconds = SYNOLOGY_INFO_SECONDS;
+    }
+
     /** Le temps de la recherche ne compte pas dans celui des photos à préparer. */
     public function startPhotos(): void
     {
@@ -219,6 +235,16 @@ final class SynologyPhotos
     public function cached(string $key, int $maxAge = SYNOLOGY_RESULTS_AGE): ?array
     {
         return $this->cache->read($key . '|' . $this->stamp, $maxAge);
+    }
+
+    /** Efface du NAS un résultat trop ancien, sans attendre le nettoyage du cache. */
+    public function dropOld(string $key, int $maxAge = SYNOLOGY_RESULTS_AGE): void
+    {
+        $file = $this->cache->path($key . '|' . $this->stamp);
+        $saved = @filemtime($file);
+        if ($saved !== false && abs(time() - $saved) > $maxAge) {
+            @unlink($file);
+        }
     }
 
     public function keep(string $key, array $data): void
@@ -238,6 +264,10 @@ final class SynologyPhotos
         if (in_array($answer['code'], [106, 107, 119], true) && !$this->renewed) {
             $this->connect($this->session['sid']);
             $answer = $this->call($api, $method, $encoded, $version);
+        }
+        if ($answer['code'] !== 0 && $api === SYNOLOGY_PEOPLE) {
+            // Les autres écrans d'« Explorer » n'en dépendent pas.
+            throw new SynologyError('people_denied', "Synology Photos ne donne pas les personnes à ce compte (code {$answer['code']}) : vérifiez ses droits et la reconnaissance des visages.");
         }
         return match ($answer['code']) {
             0 => $answer['data'],
@@ -280,6 +310,9 @@ final class SynologyPhotos
     /** Retient l'échec pour les demandes suivantes ; $pause null : jusqu'à la modification du fichier du compte. */
     private function fail(string $reason, string $message, ?int $pause): never
     {
+        if ($this->seconds < SYNOLOGY_SECONDS && in_array($reason, ['down', 'unreadable'], true)) {
+            throw new SynologyError($reason, $message); // demande facultative : elle n'arrête pas « Explorer »
+        }
         // Une panne ne ferme pas la session, sauf pendant la connexion (sans « version ») :
         // on ne sait alors pas encore si le compte est administrateur.
         $sid = $reason === 'down' && isset($this->session['version']) ? ($this->session['sid'] ?? '') : '';
@@ -291,10 +324,22 @@ final class SynologyPhotos
     /** Ouvre une session, ou reprend celle qu'une autre demande vient d'ouvrir à la place de $expired. */
     private function connect(string $expired): void
     {
+        // Même pour une demande courte : une connexion coupée laisserait une session ouverte dans DSM, puis recommencerait.
+        $seconds = $this->seconds;
+        $this->seconds = SYNOLOGY_SECONDS;
+        $this->reconnect($expired);
+        $this->seconds = $seconds;
+        if ($seconds < SYNOLOGY_SECONDS) {
+            $this->start = microtime(true);
+        }
+    }
+
+    private function reconnect(string $expired): void
+    {
         $this->renewed = true;
         $lock = @fopen($this->cache->path('connexion', '.lock'), 'c');
         while ($lock !== false && !flock($lock, LOCK_EX | LOCK_NB)) {
-            if ($this->elapsed() > SYNOLOGY_SECONDS) {
+            if ($this->elapsed() > $this->seconds) {
                 throw new SynologyError('down', 'Synology Photos ne répond pas assez vite. Réessayez dans une minute.');
             }
             usleep(50000);
@@ -368,16 +413,19 @@ final class SynologyPhotos
         $base = ($this->session['base'] ?? '') ?: 'http://127.0.0.1:' . $this->port('synology_port', 5000);
         $search = $api === SYNOLOGY_SEARCH;
         $time = $search ? $this->total(...) : $this->elapsed(...);
-        [$status, $text] = $this->post($base, $body, SYNOLOGY_SECONDS - $time());
+        [$status, $text] = $this->post($base, $body, $this->seconds - $time());
         // DSM peut renvoyer vers HTTPS : seule cette adresse fixe est essayée, la redirection n'est pas suivie.
         if ($base !== $secure && ($status === 0 || ($status >= 300 && $status < 400)) && $api === 'SYNO.API.Info'
-            && $time() < SYNOLOGY_SECONDS - 0.05) {
+            && $time() < $this->seconds - 0.05) {
             $base = $secure;
-            [$status, $text] = $this->post($base, $body, SYNOLOGY_SECONDS - $time());
+            [$status, $text] = $this->post($base, $body, $this->seconds - $time());
         }
         if ($status === 0 && $this->timedOut && $search) {
             // Recherche longue, et non panne : ne pas mettre le reste d'« Explorer » en pause.
             throw self::searchTooLong();
+        }
+        if ($status === 0 && $this->timedOut && $this->seconds < SYNOLOGY_SECONDS) {
+            throw self::slow();
         }
         if ($status === 0) {
             $this->fail('down', 'Synology Photos ne répond pas : il est arrêté, trop lent, ou le port de DSM a changé.', SYNOLOGY_PAUSE_DOWN);
@@ -390,6 +438,11 @@ final class SynologyPhotos
         return ['code' => $json['success'] ? 0 : ((int)($json['error']['code'] ?? 0) ?: 100), 'data' => is_array($json['data'] ?? null) ? $json['data'] : []];
     }
 
+    private static function slow(): SynologyError
+    {
+        return new SynologyError('slow', 'Synology Photos ne répond pas assez vite. Réessayez dans une minute.');
+    }
+
     private static function searchTooLong(): SynologyError
     {
         return new SynologyError('search_slow', 'Recherche trop longue : arrêtée après 10 secondes. Réessayez, ou tapez un texte plus précis.');
@@ -399,7 +452,7 @@ final class SynologyPhotos
     {
         if ($left < 0.05) {
             // Rien n'est envoyé : ce n'est pas une panne de Synology Photos, donc pas de pause.
-            throw new SynologyError('slow', 'Synology Photos ne répond pas assez vite. Réessayez dans une minute.');
+            throw self::slow();
         }
         $headers = ['Content-Type: application/x-www-form-urlencoded', 'Expect:'];
         if (($this->session['sid'] ?? '') !== '') {
@@ -436,7 +489,7 @@ final class SynologyPhotos
         ]));
     }
 
-    /** Éléments d'un lieu ou d'un mot-clé (« place » ou « tag »), du plus récent au plus ancien. */
+    /** Éléments d'un lieu, d'un mot-clé ou d'une personne (« place », « tag » ou « person »), du plus récent au plus ancien. */
     public function groupItems(string $kind, int $id, int $offset, int $limit): array
     {
         return self::parseItems($this->read('SYNO.FotoTeam.Browse.Item', 'list', [
@@ -483,7 +536,7 @@ final class SynologyPhotos
         $this->keep("filter|$kind", ['works' => true]);
     }
 
-    /** Lieux ou mots-clés bruts, sans doublon. */
+    /** Lieux, mots-clés ou personnes bruts, sans doublon. Les personnes masquées ou peu sûres ne sont pas données par défaut. */
     public function groups(string $kind): array
     {
         $found = [];
@@ -515,7 +568,7 @@ final class SynologyPhotos
             $valid = is_array($item) && is_string($item['filename'] ?? null) && is_int($item['folder_id'] ?? null) && is_int($item['time'] ?? null);
             // null garde la position des éléments ignorés.
             $items[] = $valid && in_array(strtolower(pathinfo($item['filename'], PATHINFO_EXTENSION)), KNOWN_IMAGE_EXT, true)
-                ? [$item['folder_id'], $item['filename'], $item['time']] : null;
+                ? [$item['folder_id'], $item['filename'], $item['time'], is_int($item['id'] ?? null) ? $item['id'] : null] : null;
         }
         return $items;
     }
@@ -552,7 +605,112 @@ final class SynologyPhotos
         }
         $real = relativePath($this->photosReal, $file);
         return photoItem(['name' => displayName(basename($file)), 'path' => encodePath($real), 'supported' => true, 'full' => $file])
-            + ['year' => (int)gmdate('Y', $time)];
+            + ['year' => (int)gmdate('Y', $time)] + (isset($item[3]) ? ['item' => $item[3]] : []);
+    }
+
+    /**
+     * Élément de Synology Photos qui correspond à ce fichier, avec ses informations, ou null.
+     * $id : numéro connu de la TV, toujours vérifié ; $taken : date EXIF du fichier, qui évite de lire tout le dossier.
+     */
+    public function itemOf(string $file, ?int $id, ?string $taken): ?array
+    {
+        $dir = '/' . relativePath($this->photosReal, dirname($file));
+        $name = basename($file);
+        $same = fn(?array $item): bool => $item !== null && ($item['filename'] ?? null) === $name && is_int($item['folder_id'] ?? null)
+            && $this->knownPath($item['folder_id']) === $dir;
+        $item = $id === null ? null : $this->item($id);
+        if ($same($item)) {
+            return $item;
+        }
+        $folder = $this->folderId($dir);
+        if ($folder === null) {
+            return null;
+        }
+        $found = null;
+        $search = static function (array $data) use ($folder, $name, &$found): int {
+            $list = is_array($data['list'] ?? null) ? $data['list'] : [];
+            foreach ($list as $one) {
+                if (is_array($one) && ($one['folder_id'] ?? null) === $folder && ($one['filename'] ?? null) === $name && is_int($one['id'] ?? null)) {
+                    $found = $one['id'];
+                }
+            }
+            return count($list);
+        };
+        // Synology Photos garde l'heure de l'appareil comme si elle était en UTC. Un intervalle d'un seul instant est refusé.
+        $time = $taken === null ? false : strtotime($taken . ' UTC');
+        if ($time !== false) {
+            $search($this->read('SYNO.FotoTeam.Browse.Item', 'list_with_filter', [
+                'offset' => 0, 'limit' => SYNOLOGY_PAGE, 'time' => [['start_time' => $time - 1, 'end_time' => $time + 1]],
+            ]));
+        }
+        for ($offset = 0; $found === null && $offset < SYNOLOGY_FIND_MAX; $offset += SYNOLOGY_PAGE) {
+            $count = $search($this->read('SYNO.FotoTeam.Browse.Item', 'list', [
+                'folder_id' => $folder, 'offset' => $offset, 'limit' => SYNOLOGY_PAGE, 'sort_by' => 'filename', 'sort_direction' => 'asc',
+            ], 1));
+            if ($count < SYNOLOGY_PAGE) {
+                break;
+            }
+        }
+        $item = $found === null ? null : $this->item($found);
+        return $item !== null && ($item['filename'] ?? null) === $name ? $item : null;
+    }
+
+    private function item(int $id): ?array
+    {
+        $ask = fn(array $fields): array => $this->read('SYNO.FotoTeam.Browse.Item', 'get', ['id' => [$id], 'additional' => $fields]);
+        $sure = array_values(array_diff(SYNOLOGY_INFO, ['rating']));
+        if ($this->cached('no_rating', SYNOLOGY_NO_RATING_AGE) !== null) {
+            $data = $ask($sure);
+        } else {
+            try {
+                $data = $ask(SYNOLOGY_INFO);
+            } catch (SynologyError $error) {
+                if ($error->reason !== 'unexpected') {
+                    throw $error;
+                }
+                // Synology Photos refuse toute la demande pour un seul champ inconnu : la note est le moins sûr.
+                $data = $ask($sure);
+                $this->keep('no_rating', []); // pas de second appel à chaque photo
+            }
+        }
+        $item = $data['list'][0] ?? null;
+        return is_array($item) && ($item['id'] ?? null) === $id ? $item : null;
+    }
+
+    /** Chemin d'un dossier de Synology Photos, gardé une journée. */
+    private function knownPath(int $id): ?string
+    {
+        $this->folders ??= $this->cached('folders', SYNOLOGY_FOLDERS_AGE) ?? [];
+        if (!isset($this->folders[$id])) {
+            $this->folders[$id] = [$this->folderPath($id), time()];
+            $this->foldersChanged = true;
+        }
+        return $this->folders[$id][0];
+    }
+
+    /** Numéro du dossier qui a ce chemin. */
+    private function folderId(string $path): ?int
+    {
+        $this->folders ??= $this->cached('folders', SYNOLOGY_FOLDERS_AGE) ?? [];
+        foreach ($this->folders as $id => [$known, $since]) {
+            if ($known === $path && time() - $since < SYNOLOGY_FOLDER_RECHECK) {
+                return (int)$id;
+            }
+        }
+        try {
+            $folder = $this->read('SYNO.FotoTeam.Browse.Folder', 'get', ['name' => $path])['folder'] ?? null;
+        } catch (SynologyError $error) {
+            if ($error->reason === 'unexpected') {
+                return null; // dossier inconnu de Synology Photos, ou interdit à ce compte
+            }
+            throw $error;
+        }
+        if (!is_array($folder) || ($folder['name'] ?? null) !== $path || !is_int($folder['id'] ?? null)) {
+            return null;
+        }
+        $this->folders[$folder['id']] = [$path, time()];
+        $this->foldersChanged = true;
+        return $folder['id'];
     }
 
     /** Mêmes contrôles que pour un chemin demandé par la TV. */
@@ -611,7 +769,8 @@ function handleExplore(array $config, string $photosReal, string $cacheDir, stri
         $photos = new SynologyPhotos($config, $photosReal, new PrivateCache($cacheDir, $secret), $secret);
         $offset = exploreNumber('offset', 0, 10000000) ?? 0;
         $limit = exploreNumber('limit', 1, 50) ?? 10;
-        $grouped = isset($_GET['place']) || isset($_GET['tag']);
+        $photos->dropOld('groups|person'); // des noms de personnes : pas plus d'une heure sur le disque
+        $grouped = exploreGroupKinds() !== [];
         $answer = match ($_GET['view'] ?? '') {
             'day' => exploreDay($photos, is_string($_GET['date'] ?? null) ? $_GET['date'] : '', $offset, $limit),
             'months' => ['years' => exploreMonths($photos)],
@@ -619,6 +778,8 @@ function handleExplore(array $config, string $photosReal, string $cacheDir, stri
             'cover' => $grouped ? exploreGroupCover($photos, exploreGroupId()) : exploreCover($photos, exploreMonth()),
             'places' => ['places' => exploreGroups($photos, 'place')],
             'tags' => ['tags' => exploreGroups($photos, 'tag')],
+            'people' => ['people' => exploreGroups($photos, 'person')],
+            'info' => exploreInfo($photos, $photosReal),
             'search' => exploreSearch($photos),
             'search_check' => exploreSearchCheck($photos),
             default => null,
@@ -690,36 +851,44 @@ function explorePage(SynologyPhotos $photos, callable $read, int $offset, int $l
     return ['photos' => $found, 'next' => count($items) === $batch ? $offset : null, 'ignored' => $ignored];
 }
 
-/* ---- Lieux et mots-clés ---- */
+/* ---- Lieux, mots-clés et personnes ---- */
 
-/** @return array{string, int} « place » ou « tag », et son numéro */
+/** Sortes de groupes demandées dans l'adresse. */
+function exploreGroupKinds(): array
+{
+    return array_values(array_filter(array_keys(SYNOLOGY_GROUPS), static fn(string $kind): bool => isset($_GET[$kind])));
+}
+
+/** @return array{string, int} « place », « tag » ou « person », et son numéro */
 function exploreGroupId(): array
 {
-    $kind = isset($_GET['place']) ? 'place' : 'tag';
+    $kinds = exploreGroupKinds();
+    $kind = $kinds[0];
     $id = exploreNumber($kind, 0, SYNOLOGY_NO_ID - 1);
-    if ($id === null || isset($_GET['place'], $_GET['tag'])) {
-        jsonOut(['error' => 'bad_request', 'message' => 'Lieu ou mot-clé invalide.'], 400);
+    if ($id === null || count($kinds) > 1) {
+        jsonOut(['error' => 'bad_request', 'message' => 'Lieu, mot-clé ou personne invalide.'], 400);
     }
     return [$kind, $id];
 }
 
-/** Lieux ou mots-clés qui contiennent des éléments, par ordre alphabétique : numéro, nom, nombre. */
-function exploreGroups(SynologyPhotos $photos, string $kind): array
+/** Lieux, mots-clés ou personnes qui contiennent des éléments, par ordre alphabétique : numéro, nom, nombre. */
+function exploreGroups(SynologyPhotos $photos, string $kind, int $maxAge = SYNOLOGY_RESULTS_AGE): array
 {
-    $known = $photos->cached("groups|$kind");
+    $known = $photos->cached("groups|$kind", $maxAge);
     if ($known !== null) {
         return $known;
     }
     $same = [];
     foreach ($photos->groups($kind) as $entry) {
         $entry['name'] = trim($entry['name']);
-        if ($entry['name'] !== '' && (int)($entry['item_count'] ?? 0) > 0) {
+        // « show » à faux : personne masquée dans Synology Photos.
+        if ($entry['name'] !== '' && (int)($entry['item_count'] ?? 0) > 0 && ($entry['show'] ?? true) !== false) {
             $same[strtolower(sortKey($entry['name']))][] = $entry;
         }
     }
     $groups = [];
     foreach ($same as $entries) {
-        $names = groupNames($entries);
+        $names = $kind === 'person' ? numberedNames($entries) : groupNames($entries);
         foreach ($entries as $i => $entry) {
             $groups[] = ['id' => $entry['id'], 'name' => $names[$i], 'count' => (int)$entry['item_count'], 'key' => sortKey($names[$i])];
         }
@@ -728,6 +897,13 @@ function exploreGroups(SynologyPhotos $photos, string $kind): array
     $groups = array_map(static fn(array $group): array => array_diff_key($group, ['key' => 0]), $groups);
     $photos->keep("groups|$kind", $groups);
     return $groups;
+}
+
+/** Personnes du même nom : « Nom », « Nom (2) »… toujours dans le même ordre. */
+function numberedNames(array &$entries): array
+{
+    usort($entries, static fn(array $a, array $b): int => $a['id'] <=> $b['id']);
+    return array_map(static fn(array $entry, int $i): string => $entry['name'] . ($i === 0 ? '' : ' (' . ($i + 1) . ')'), $entries, array_keys($entries));
 }
 
 /** Noms à afficher pour des lieux homonymes : la région ou le pays qui les distingue, sinon tout ce qui est connu. */
@@ -769,6 +945,88 @@ function exploreGroupCover(SynologyPhotos $photos, array $group): array
         return ['cover' => null];
     }
     return coverOf($photos, "$kind-$id", static fn(): array => exploreGroup($photos, $group, 0, 1));
+}
+
+/* ---- Informations d'une photo ---- */
+
+/** Ce que Synology Photos sait d'une photo, et numéro des mots-clés qui ont une liste de photos. Rien n'est gardé sur le NAS. */
+function exploreInfo(SynologyPhotos $photos, string $photosReal): array
+{
+    $file = resolveInside($photosReal, is_string($_GET['path'] ?? null) ? $_GET['path'] : '');
+    $extension = $file === null ? '' : strtolower(pathinfo($file, PATHINFO_EXTENSION));
+    if ($file === null || !is_file($file) || !in_array($extension, KNOWN_IMAGE_EXT, true)) {
+        jsonOut(['error' => 'not_found', 'message' => 'Photo introuvable.'], 404);
+    }
+    $photos->beQuick();
+    $item = $photos->itemOf($file, exploreNumber('item', 0, SYNOLOGY_NO_ID - 1), takenDate(fileExif($file))[2]);
+    $rows = $item === null ? [] : synologyRows($item);
+    $tags = synologyTags($item);
+    $segments = [];
+    if (in_array($extension, ['jpg', 'jpeg'], true)) {
+        @getimagesize($file, $segments);
+    }
+    $written = iptcTags(iptcOf($segments));
+    $links = array_column($tags, null, 'name');
+    foreach (knownTags($photos, $tags, array_diff($written, array_keys($links)) !== []) as $group) {
+        if (in_array($group['name'], $written, true)) {
+            $links[$group['name']] ??= ['id' => $group['id'], 'name' => $group['name']];
+        }
+    }
+    return ['known' => $item !== null, 'details' => $rows, 'links' => array_values($links)];
+}
+
+/**
+ * Liste des mots-clés de Synology Photos, pour relier ceux qui sont écrits dans le fichier.
+ * Relue au plus une fois par minute si un mot-clé de la photo n'y est pas encore : sa liste de photos serait vide.
+ */
+function knownTags(SynologyPhotos $photos, array $tags, bool $needed): array
+{
+    $known = $photos->cached('groups|tag');
+    $new = $known !== null && array_diff(array_column($tags, 'id'), array_column($known, 'id')) !== [];
+    if ((!$new && ($known !== null || !$needed)) || $photos->cached('tags_failed', 60) !== null) {
+        return $known ?? [];
+    }
+    try {
+        return exploreGroups($photos, 'tag', $new ? 60 : SYNOLOGY_RESULTS_AGE);
+    } catch (SynologyError) {
+        $photos->keep('tags_failed', []); // les infos de la photo restent, sans ces liens
+        return $known ?? [];
+    }
+}
+
+/** @return list<array{id: int, name: string}> */
+function synologyTags(?array $item): array
+{
+    $tags = [];
+    foreach (is_array($item['additional']['tag'] ?? null) ? $item['additional']['tag'] : [] as $tag) {
+        $name = is_array($tag) ? metaText($tag['name'] ?? '') : '';
+        if ($name !== '' && is_int($tag['id'] ?? null)) {
+            $tags[] = ['id' => $tag['id'], 'name' => $name];
+        }
+    }
+    return $tags;
+}
+
+/** Lignes « Dans Synology Photos » : champs choisis un par un, dans l'ordre de ceux du fichier. */
+function synologyRows(array $item): array
+{
+    $more = is_array($item['additional'] ?? null) ? $item['additional'] : [];
+    $names = static fn(array $list): array => array_values(array_filter(array_map(static fn(mixed $one): string => is_array($one) ? metaText($one['name'] ?? '') : '', $list),
+        static fn(string $name): bool => $name !== ''));
+    $tags = array_column(synologyTags($item), 'name');
+    $rows = photosRows($item) + [
+        'Mots-clés' => implode(', ', $tags),
+        // Comme dans « Par personne » : une personne masquée dans Synology Photos n'est pas nommée.
+        'Personnes' => implode(', ', $names(array_filter(is_array($more['person'] ?? null) ? $more['person'] : [],
+            static fn(mixed $one): bool => is_array($one) && ($one['show'] ?? true) !== false))),
+    ];
+    $details = [];
+    foreach ($rows as $label => $value) {
+        if ($value !== '') {
+            $details[] = ['label' => $label, 'value' => $value] + ($label === 'Mots-clés' ? ['tags' => $tags] : []);
+        }
+    }
+    return $details;
 }
 
 /* ---- Recherche par texte ---- */

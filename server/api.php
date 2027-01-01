@@ -8,7 +8,7 @@ declare(strict_types=1);
 
 // Seul endroit où changer la version (avec « ?v= » dans web/index.html, pour que la
 // TV recharge l'interface). tools/mettre-a-jour-nas.sh la lit ici sous cette forme.
-const APP = ['app' => 'photos-webos-synology', 'version' => '1.0.0'];
+const APP = ['app' => 'photos-webos-synology', 'version' => '1.0.1'];
 const SUPPORTED_EXT = ['jpg', 'jpeg', 'png', 'webp', 'gif'];
 const KNOWN_IMAGE_EXT = ['jpg', 'jpeg', 'png', 'webp', 'gif', 'heic', 'heif', 'tif', 'tiff', 'bmp', 'avif', 'dng', 'cr2', 'cr3', 'nef', 'arw', 'orf', 'rw2'];
 const COOKIE_NAME = 'photos_tv';
@@ -271,6 +271,12 @@ function handleLogin(string $pinHash, bool $pinConfigured, string $cacheDir, str
     $pin = is_array($body) ? ($body['pin'] ?? null) : ($_POST['pin'] ?? null);
     if (!is_string($pin) || $pin === '' || strlen($pin) > 72) {
         jsonOut(['error' => 'bad_request', 'message' => 'Code PIN attendu.'], 400);
+    }
+    // Avant toute comparaison et sans compter d'essai : la réponse ne dit pas si un code court était le bon.
+    if (!preg_match('/^\d{6,10}$/D', $pin)) {
+        jsonOut(['error' => 'pin_length', 'message' => strlen($pin) < 6
+            ? 'Le code PIN doit avoir au moins 6 chiffres. Si le vôtre est plus court, changez-le sur le NAS (voir le guide d’installation).'
+            : 'Le code PIN doit avoir 6 à 10 chiffres.'], 400);
     }
 
     // Un seul compteur, car un attaquant peut changer d'adresse. Le verrou est gardé pendant toute la
@@ -822,12 +828,11 @@ function handleInfo(string $baseReal, array $map): void
         jsonOut(['error' => 'not_found'], 404);
     }
     $isJpeg = in_array(strtolower(pathinfo($file, PATHINFO_EXTENSION)), ['jpg', 'jpeg'], true);
-    // Le contenu fait foi : un HEIC peut porter l'extension .jpg.
-    $exif = isHeif($file) ? readHeicExif($file) : ($isJpeg ? readExif($file) : []);
+    $exif = fileExif($file);
     $segments = [];
     $size = @getimagesize($file, $segments);
-    $iptc = $isJpeg && isset($segments['APP13']) ? @iptcparse($segments['APP13']) : false;
-    $iptc = is_array($iptc) ? $iptc : [];
+    $iptc = iptcOf($segments);
+    $tags = iptcTags($iptc);
 
     [$taken, $takenText] = takenDate($exif);
 
@@ -853,13 +858,13 @@ function handleInfo(string $baseReal, array $map): void
         $dimensions !== '' ? 'Dimensions' : 'Poids' => implode(' · ', array_filter([$dimensions, $weight])),
         'Lieu' => implode(' · ', array_filter([metaText($iptc['2#090'][0] ?? ''), gpsText($exif)])),
         'Description' => $description,
-        'Mots-clés' => implode(', ', array_filter(array_map('metaText', $iptc['2#025'] ?? []))),
+        'Mots-clés' => implode(', ', $tags),
         'Auteur' => metaText($exif['Artist'] ?? '') ?: metaText($iptc['2#080'][0] ?? ''),
     ];
     $details = [];
     foreach ($rows as $label => $value) {
         if ($value !== '') {
-            $details[] = ['label' => $label, 'value' => $value];
+            $details[] = ['label' => $label, 'value' => $value] + ($label === 'Mots-clés' ? ['tags' => $tags] : []);
         }
     }
     jsonOut([
@@ -870,6 +875,67 @@ function handleInfo(string $baseReal, array $map): void
         'mapCredit' => $map['credit'],
         'exifAvailable' => function_exists('exif_read_data'),
     ]);
+}
+
+/** Bloc IPTC d'une image, d'après les segments lus par getimagesize(). */
+function iptcOf(array $segments): array
+{
+    $iptc = isset($segments['APP13']) ? @iptcparse($segments['APP13']) : false;
+    return is_array($iptc) ? $iptc : [];
+}
+
+/** Mots-clés écrits dans le fichier, sans doublon. */
+function iptcTags(array $iptc): array
+{
+    return array_values(array_unique(array_filter(array_map('metaText', $iptc['2#025'] ?? []), static fn(string $tag): bool => $tag !== '')));
+}
+
+/* ---- Informations données par Synology Photos, espace partagé ou personnel ---- */
+
+/** Lignes communes aux deux espaces, vides si le champ manque. */
+function photosRows(array $item): array
+{
+    $more = is_array($item['additional'] ?? null) ? $item['additional'] : [];
+    $text = static fn(mixed $value): string => is_scalar($value) ? metaText((string)$value) : '';
+    $exif = is_array($more['exif'] ?? null) ? $more['exif'] : [];
+    $time = is_int($item['time'] ?? null) ? $item['time'] : 0;
+    $iso = $text($exif['iso'] ?? '');
+    $sizes = [(int)($more['resolution']['width'] ?? 0), (int)($more['resolution']['height'] ?? 0)];
+    $bytes = is_int($item['filesize'] ?? null) ? $item['filesize'] : 0;
+    $address = is_array($more['address'] ?? null) ? $more['address'] : [];
+    $town = $text($address['village'] ?? '') ?: $text($address['town'] ?? '') ?: $text($address['city'] ?? '');
+    $position = photosPosition($more);
+    $rating = is_int($more['rating'] ?? null) ? max(0, min(5, $more['rating'])) : 0;
+    return [
+        'Prise de vue' => $time === 0 ? '' : takenDate(['DateTimeOriginal' => gmdate('Y:m:d H:i:s', $time)])[1],
+        'Appareil' => $text($exif['camera'] ?? ''),
+        'Objectif' => $text($exif['lens'] ?? ''),
+        'Réglages' => implode(' · ', array_filter([$text($exif['exposure_time'] ?? ''), $text($exif['aperture'] ?? ''),
+            ctype_digit($iso) ? "ISO $iso" : $iso, $text($exif['focal_length'] ?? '')])),
+        min($sizes) > 0 ? 'Dimensions' : 'Poids' => implode(' · ', array_filter([min($sizes) > 0 ? implode(' × ', $sizes) : '',
+            $bytes === 0 ? '' : ($bytes >= 1e6 ? frenchNumber($bytes / 1e6) . ' Mo' : max(1, (int)round($bytes / 1e3)) . ' ko')])),
+        'Lieu' => implode(' · ', array_filter([implode(', ', array_filter([$town, $text($address['state'] ?? ''), $text($address['country'] ?? '')])),
+            $position === null ? '' : positionText($position)])),
+        'Description' => $text($more['description'] ?? ''),
+        'Note' => $rating === 0 ? '' : str_repeat('★', $rating) . str_repeat('☆', 5 - $rating),
+    ];
+}
+
+/** @return array{float, float}|null latitude et longitude */
+function photosPosition(array $more): ?array
+{
+    [$latitude, $longitude] = [$more['gps']['latitude'] ?? null, $more['gps']['longitude'] ?? null];
+    if (!is_numeric($latitude) || !is_numeric($longitude) || abs($latitude) > 90 || abs($longitude) > 180 || ((float)$latitude === 0.0 && (float)$longitude === 0.0)) {
+        return null;
+    }
+    return [(float)$latitude, (float)$longitude];
+}
+
+/** EXIF d'un JPEG ou d'un HEIC. Le contenu fait foi : un HEIC peut porter l'extension .jpg. */
+function fileExif(string $file): array
+{
+    $isJpeg = in_array(strtolower(pathinfo($file, PATHINFO_EXTENSION)), ['jpg', 'jpeg'], true);
+    return isHeif($file) ? readHeicExif($file) : ($isJpeg ? readExif($file) : []);
 }
 
 function readExif(string $file): array

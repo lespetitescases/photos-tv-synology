@@ -19,7 +19,7 @@ intitulé peut différer de celui du guide.
 | Adresse IP locale de la TV | `ADRESSE-DE-LA-TV` |
 | Port de l'application | `8088` |
 | Dossier des photos | `/volume1/photo` |
-| Code PIN : 6 à 10 chiffres, et aucun code cité en exemple dans ce dépôt | `VOTRE_CODE` |
+| Code PIN : 6 à 10 chiffres, obligatoirement, et aucun code cité en exemple dans ce dépôt | `VOTRE_CODE` |
 
 Remplacez ces repères par vos valeurs dans toutes les commandes. Une adresse IP est faite de
 quatre nombres séparés par des points ; celle du NAS est affichée dans **Panneau de
@@ -144,8 +144,8 @@ s'affichent vides ou avec « Lecture refusée », voyez
 
 ### 2.6 Choisir le code PIN
 
-Choisissez **au moins 6 chiffres**, sans date de naissance ni suite évidente : un code plus
-court se devine plus vite.
+Choisissez **de 6 à 10 chiffres**, sans date de naissance ni suite évidente comme `123456`.
+L'application refuse un code plus court, qui se devine trop vite.
 
 L'application ne stocke pas le code mais son empreinte (« hash »).
 Obtenez-la par l'une de ces deux méthodes.
@@ -169,8 +169,10 @@ php tools/make-pin-hash.php VOTRE_CODE
 3. Lancez cette commande, tapez le code (il ne s'affiche pas), puis Entrée :
 
    ```bash
-   read -rs PIN; export PIN; php82 -r 'echo password_hash(getenv("PIN"), PASSWORD_DEFAULT), PHP_EOL;'; unset PIN
+   read -rs PIN; export PIN; php82 -r '$p = getenv("PIN"); echo preg_match("/^[0-9]{6,10}$/D", $p) ? password_hash($p, PASSWORD_DEFAULT) : "Code refusé : il faut 6 à 10 chiffres.", PHP_EOL;'; unset PIN
    ```
+
+   Si « Code refusé » s'affiche, relancez la commande avec un autre code.
 
    Si `php82` est introuvable, cherchez le nom exact avec
    `ls /usr/local/bin/php*`.
@@ -260,7 +262,7 @@ Pare-feu**), autorisez le port `8088` pour votre réseau local seulement.
    Vous devez voir :
 
    ```json
-   {"authenticated":false,"app":"photos-webos-synology","version":"1.0.0"}
+   {"authenticated":false,"app":"photos-webos-synology","version":"1.0.1"}
    ```
 
 2. Ouvrez `http://ADRESSE-DU-NAS:8088/`, saisissez le code PIN et ouvrez un
@@ -443,6 +445,10 @@ Aucune de ces précautions ne garantit que l'icône ne disparaîtra plus.
 Lisez d'abord le texte de la nouvelle version, dans la page **Releases** du dépôt : il
 signale les réglages à faire, s'il y en a.
 
+> **Vous passez de la 1.0.0 à une version plus récente ?** Le code PIN doit maintenant avoir
+> au moins 6 chiffres. Si le vôtre est plus court, [changez-le](#changer-le-code-pin)
+> **avant** la mise à jour.
+
 **En un clic.** Après une mise en place unique, le NAS installe lui-même la
 dernière version : voir
 [Mettre à jour l'application sur le NAS en un clic](MISE-A-JOUR-NAS.md).
@@ -566,6 +572,23 @@ Refaites l'étape 2.6 et remplacez `pin_hash` dans `config.php`. Tous les
 appareils devront saisir le nouveau code. C'est aussi la seule façon sûre de retirer
 l'accès à un appareil perdu, vendu ou prêté.
 
+#### Code de moins de 6 chiffres
+
+Depuis la version 1.0.1, un code de 4 ou 5 chiffres est refusé, même s'il est juste.
+L'application ne peut pas vous prévenir avant : l'empreinte ne dit pas combien de chiffres a le
+code.
+
+| Votre code | Après la mise à jour |
+|---|---|
+| 6 chiffres ou plus | Rien ne change |
+| Plus court, appareil déjà connecté | Il reste connecté tant qu'il sert au moins une fois tous les 30 jours (réglage `session_days`) |
+| Plus court, nouvel appareil ou session finie | Connexion impossible jusqu'au changement de code |
+
+Changez le code avant la mise à jour, car la version 1.0.0 accepte déjà 6 chiffres. Si la mise
+à jour est déjà faite, la marche à suivre est la même : créez une empreinte (2.6) et
+remplacez `pin_hash` dans `config.php`. Il n'y a pas à revenir en arrière, et ni les photos ni
+le cache ne sont touchés.
+
 ---
 
 ## Dépannage
@@ -585,6 +608,7 @@ l'accès à un appareil perdu, vendu ou prêté.
 | « Dossier illisible… » | Droits du groupe `http` sur `photo` (2.5) |
 | « Dossier cache non inscriptible… » | Droits d'écriture du groupe `http` sur `cache` (2.5) |
 | « Définissez un vrai code PIN… » | `pin_hash` encore égal à l'exemple, ou code `1234` (2.6) |
+| « Le code PIN doit avoir au moins 6 chiffres… » | Tapez les 6 à 10 chiffres de votre code. S'il en a moins, [changez-le](#code-de-moins-de-6-chiffres) |
 | « Trop d'essais. Réessayez dans … » ou « Code PIN incorrect. Réessayez dans … » | Attendez le temps indiqué, ou [levez l'attente](#code-pin-bloqué) |
 | « Adresse refusée en http://… » | Voir [ci-dessous](#adresse-refusée-en-http) |
 | « config.php est incomplet… » | Repartez de `config.example.php` (2.7) : la dernière ligne `];` et le `return [` du début doivent y être |
@@ -713,11 +737,11 @@ nouvelle photo et vérifiez qu'elle s'affiche sur la TV.
 
 Si le clavier ne s'ouvre pas, appuyez sur **bas**, puis sur **haut** pour revenir au
 champ, ou cliquez dans le champ avec la Magic Remote. S'il ne s'ouvre toujours pas,
-signalez-le dans un ticket, avec la version de webOS. Les listes **Par lieu** et **Par mot-clé** n'ont
+signalez-le dans un ticket, avec la version de webOS. Les listes **Par lieu**, **Par mot-clé** et **Par personne** n'ont
 pas besoin du clavier.
 
 Pour une recherche sans résultat ou trop longue, voyez
-[Lieux, mots-clés et recherche](SYNOLOGY-PHOTOS.md#lieux-mots-clés-et-recherche).
+[Lieux, mots-clés, personnes et recherche](SYNOLOGY-PHOTOS.md#lieux-mots-clés-personnes-et-recherche).
 
 #### Économiseur d'écran pendant le diaporama
 
