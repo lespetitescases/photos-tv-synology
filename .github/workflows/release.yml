@@ -1,0 +1,75 @@
+# Publie la release d'une version quand elle arrive dans main.
+name: Release
+
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+  queue: max  # chaque arrivée sur main est traitée, dans l'ordre
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Publier la release si la version est nouvelle
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # Aucune expression ${{ }} dans ce script : tout passe par des variables entre guillemets.
+        run: |
+          set -euo pipefail
+          arret() { echo "::error title=Release non publiée::$1"; exit 1; }
+          depot="repos/$GITHUB_REPOSITORY"
+          lire() { gh api -H 'Accept: application/vnd.github.raw+json' "$depot/contents/$1?ref=$GITHUB_SHA"; }
+          fichiers="$(gh api "$depot/git/trees/$GITHUB_SHA?recursive=1" --jq '.tree[].path')"
+
+          # Tout premier envoi : seulement cet automate, pas encore de version.
+          if ! grep -qxF server/api.php <<< "$fichiers"; then
+            echo "Pas encore de version : rien à publier."
+            exit 0
+          fi
+
+          api="$(lire server/api.php)"
+          version="$(sed -nE "s/^const APP = .*'version' => '([^']*)'.*/\1/p" <<< "$api")"
+          [[ "$version" =~ ^(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})$ ]] \
+            || arret "Version absente de server/api.php, ou pas de la forme X.Y.Z."
+          tag="v$version"
+
+          # Release déjà là : rien à faire. Les brouillons sont aussi dans cette liste.
+          releases="$(gh api --paginate "$depot/releases?per_page=100" --jq '.[] | "\(.tag_name) \(.draft)"')"
+          if grep -qxF "$tag false" <<< "$releases"; then
+            echo "La release $tag existe déjà : rien à publier."
+            exit 0
+          fi
+          if grep -qxF "$tag true" <<< "$releases"; then
+            arret "Un brouillon de release $tag existe déjà : publiez-le ou supprimez-le."
+          fi
+
+          # Un tag déjà posé n'est jamais déplacé.
+          refs="$(gh api "$depot/git/matching-refs/tags/$tag" --jq '.[].ref')"
+          if grep -qxF "refs/tags/$tag" <<< "$refs"; then
+            commit="$(gh api "$depot/commits/tags/$tag" --jq .sha)"
+            [ "$commit" = "$GITHUB_SHA" ] || arret "Le tag $tag existe déjà sur un autre commit."
+          fi
+
+          # Changelog : « # X.Y.Z : titre » en première ligne, puis le texte
+          fichier="changelogs/$version.md"
+          grep -qxF "$fichier" <<< "$fichiers" || arret "Le changelog $fichier manque."
+          changelog="$(lire "$fichier" | tr -d '\r')"
+          titre="$(head -n 1 <<< "$changelog")"
+          texte="$(tail -n +2 <<< "$changelog")"
+          [[ "$titre" == "# $version" || "$titre" == "# $version "* ]] \
+            || arret "La première ligne de $fichier doit commencer par « # $version »."
+          [[ "$texte" =~ [^[:space:]] ]] || arret "Le changelog $fichier n'a pas de texte."
+
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title="${titre#\# }" --notes-file - <<< "$texte"
+          echo "Release $tag publiée."
