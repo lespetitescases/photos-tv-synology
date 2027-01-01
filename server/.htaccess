@@ -1,0 +1,5 @@
+# Apache uniquement (ignoré par Nginx) : ne jamais servir la configuration ni le cache.
+<FilesMatch "^(config\.php|config\.example\.php)$">
+  Require all denied
+</FilesMatch>
+Options -Indexes

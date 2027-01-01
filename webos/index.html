@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Photos</title>
+<style>
+  body { background:#0b0e13; color:#f2f4f8; font-family:"LG Smart UI",system-ui,sans-serif;
+         display:flex; flex-direction:column; align-items:center; justify-content:center;
+         height:100vh; margin:0; font-size:32px; text-align:center; padding:40px; }
+  a { color:#4da3ff; }
+</style>
+<script>
+  // À PERSONNALISER avant de packager : adresse locale du NAS et port du portail Web Station.
+  // Remplacez NOM-DU-NAS par le nom choisi dans DSM (voir docs/HTTPS.md). Sans HTTPS : http://ADRESSE-DU-NAS:8088/
+  var NAS_URL = 'https://NOM-DU-NAS.synology.me:8443/';
+  window.location.replace(NAS_URL);
+</script>
+</head>
+<body>
+  <p>Ouverture de Photos…</p>
+  <p>Si rien ne se passe, vérifiez que le NAS est allumé et que l’adresse
+     configurée dans le lanceur (webos/index.html) est la bonne.</p>
+</body>
+</html>

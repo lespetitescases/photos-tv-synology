@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<!-- Aucun script ni contenu venu d'ailleurs, sauf la webradio. Balise : Nginx ignore .htaccess. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; media-src http: https:; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="same-origin">
+<meta name="viewport" content="width=1920, initial-scale=1">
+<title>Photos</title>
+<link rel="stylesheet" href="style.css?v=1.0.0">
+</head>
+<body>
+  <!-- Écran PIN -->
+  <section id="pin-screen" class="screen hidden">
+    <h1>Photos</h1>
+    <p class="subtitle">Entrez le code PIN</p>
+    <div id="pin-dots" aria-label="Code saisi"></div>
+    <div id="pin-pad"></div>
+    <p id="pin-error" class="error"></p>
+    <p class="hint">Flèches + OK, ou chiffres de la télécommande puis OK</p>
+  </section>
+
+  <!-- Galerie -->
+  <section id="gallery-screen" class="screen hidden">
+    <header>
+      <nav id="breadcrumb"></nav>
+      <div id="gallery-meta"></div>
+      <div id="explore-button" class="header-button header-item hidden">Explorer</div>
+      <div id="personal-button" class="header-button header-item hidden">Espace personnel</div>
+      <div id="letter-button" class="header-button header-item hidden">Lettre</div>
+      <div id="slideshow-button" class="header-button header-item">▶ Diaporama</div>
+      <div id="sort-button" class="header-button header-item"></div>
+    </header>
+    <main id="grid" tabindex="-1"></main>
+    <footer>
+      <span>Flèches : naviguer</span><span>OK : ouvrir</span>
+      <span>Retour : écran précédent</span><span id="sort-hint">Bouton jaune / T : trier</span><span id="slideshow-hint">Bouton vert / P : diaporama</span>
+      <span id="explore-hint" class="hidden">Bouton bleu / I : explorer</span>
+      <span id="app-version"></span>
+    </footer>
+  </section>
+
+  <!-- Recherche par texte : tout est en haut, le clavier de la TV couvre le bas de l'écran -->
+  <section id="search-screen" class="screen hidden">
+    <h1>Rechercher un texte</h1>
+    <input id="search-input" type="text" maxlength="80" autocomplete="off" autocapitalize="off" spellcheck="false"
+      aria-label="Texte à chercher" placeholder="Description, lieu, mot-clé, nom de fichier…">
+    <div id="search-buttons">
+      <button id="search-button" type="button">Rechercher</button>
+      <button id="search-clear" type="button">Effacer</button>
+    </div>
+    <p class="hint">Les accents comptent : « été » et « ete » sont deux recherches différentes.</p>
+  </section>
+
+  <!-- Espace personnel : tout est en haut, pour la même raison -->
+  <section id="personal-screen" class="screen hidden">
+    <h1>Espace personnel</h1>
+    <label>Identifiant Synology<input id="personal-account" type="text" maxlength="256" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+    <label>Mot de passe<input id="personal-password" type="password" maxlength="256" autocomplete="off"></label>
+    <label>Code à 6 chiffres, si votre compte en demande un<input id="personal-otp" type="text" inputmode="numeric" maxlength="7" autocomplete="off"></label>
+    <div id="personal-buttons">
+      <button id="personal-submit" type="button">Se connecter</button>
+      <button id="personal-show" type="button">Afficher le mot de passe</button>
+    </div>
+    <p id="personal-error" class="error"></p>
+    <p class="hint">Rien n’est enregistré. L’espace se ferme après 10 minutes sans action, et après 2 heures au plus.</p>
+  </section>
+
+  <!-- Plein écran -->
+  <section id="viewer-screen" class="screen hidden">
+    <img class="viewer-img shown" alt="">
+    <img class="viewer-img" alt="">
+    <div id="viewer-error"></div>
+    <div id="viewer-prev" class="viewer-btn">‹</div>
+    <div id="viewer-next" class="viewer-btn">›</div>
+    <div id="viewer-info" class="viewer-btn">i</div>
+    <div id="viewer-music" class="viewer-btn">♪</div>
+    <div id="viewer-time" class="viewer-btn"></div>
+    <div id="viewer-close" class="viewer-btn">✕</div>
+    <div id="viewer-caption"><span id="caption-text"></span><span id="caption-date"></span></div>
+    <div id="viewer-counter"></div>
+    <div id="viewer-hint">▲ Infos</div>
+    <aside id="info-panel">
+      <h2 id="info-name"></h2>
+      <dl id="info-list"></dl>
+      <p id="info-note"></p>
+      <div id="info-map" class="hidden">
+        <img id="map-img" alt="">
+        <p id="map-note"></p>
+        <p id="map-credit"></p>
+      </div>
+    </aside>
+  </section>
+
+  <!-- Menu : tri, diaporama, Explorer, lettres -->
+  <div id="menu" class="hidden">
+    <div id="menu-box"><h2 id="menu-title"></h2><div id="menu-list"></div></div>
+  </div>
+
+  <!-- Avant la fermeture automatique de l'espace personnel -->
+  <div id="personal-warning" class="hidden"><p id="personal-warning-text"></p></div>
+
+  <div id="toast" class="hidden"></div>
+  <script src="app.js?v=1.0.0"></script>
+</body>
+</html>

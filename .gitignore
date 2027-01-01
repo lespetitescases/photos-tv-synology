@@ -1,0 +1,13 @@
+# Jamais dans Git : configuration réelle (hash du PIN), cache, builds, photos de test
+config.php
+server/config.php
+dist/
+*.ipk
+server/cache/*
+!server/cache/.htaccess
+tests/photos/
+webos/icon.png
+webos/largeIcon.png
+# Compte de Synology Photos, une fois rempli (modèle : tools/compte.exemple.txt)
+compte.txt
+__pycache__/
