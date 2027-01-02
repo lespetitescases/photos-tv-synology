@@ -6,6 +6,8 @@ const API = 'api.php';
 
 const state = {
   screen: 'pin',          // pin | gallery | search | personal | viewer
+  editable: false,        // le NAS permet de modifier des photos : voir checkEditable
+  edit: null,             // texte en cours de modification : voir openEdit
   pin: '',
   pinFocus: 0,            // index dans le pavé (0-11)
   path: '',
@@ -236,6 +238,7 @@ async function openFolder(path, focusPath = null, sortIndex = state.sortIndex) {
     renderVersion(data);
     setMusicUrl(data.music);
     showScreen('gallery');
+    checkEditable();
     let idx = 0;
     if (focusPath) {
       const found = state.tiles.findIndex((t) => t.dataset.path === focusPath);
@@ -1069,8 +1072,9 @@ function personalKey(event, { isBack, isOk }) {
 /* ---- Session ---- */
 
 function personalOpened(session) {
-  state.personal = { root: session.root, idleEnd: 0, totalEnd: 0, aliveAt: performance.now(), asking: false, timer: setInterval(watchPersonal, 1000) };
+  state.personal = { root: session.root, editable: session.editable === true, idleEnd: 0, totalEnd: 0, aliveAt: performance.now(), asking: false, timer: setInterval(watchPersonal, 1000) };
   keepDelays(session);
+  if (editDraft && (editDraft.root !== session.root || performance.now() > editDraft.end)) editDraft = null;
   openPersonalRoot();
 }
 
@@ -1133,15 +1137,21 @@ function forgetPersonal() {
   if (location.protocol === 'https:') personalPost('close').catch(() => {});
 }
 
-function closePersonal(message = 'Espace personnel fermé.') {
+/* Sans message : fermeture demandée, rien n'est gardé. */
+function closePersonal(message) {
   forgetPersonal();
-  wipePersonal(message);
+  wipePersonal(message || 'Espace personnel fermé.', !message);
 }
 
 /* Retire de la page tout ce qui est personnel, puis revient au dossier partagé quitté. */
-function wipePersonal(message) {
+function wipePersonal(message, asked = false) {
   const folder = state.explore ? state.explore.folder : { path: state.path, focus: null };
   clearInterval(state.personal.timer);
+  const draft = !asked && keepDraft();
+  if (state.edit) closeEdit();
+  editLibrary = null;
+  $('edit-input').value = '';
+  for (const id of ['edit-message', 'edit-suggestions', 'edit-tags']) $(id).textContent = '';
   state.hasMore = false; // plus aucune suite à demander
   cancelExplore();
   state.openSeq++;
@@ -1161,7 +1171,7 @@ function wipePersonal(message) {
   infoShown = [];
   resetGrid();
   showScreen('gallery');
-  openFolder(folder.path, folder.focus).then(() => toast(message, 6));
+  openFolder(folder.path, folder.focus).then(() => toast(draft ? `${message} Votre texte est gardé : reconnectez-vous, puis rouvrez-le sur la même photo.` : message, draft ? 10 : 6));
 }
 
 /* ---- Écrans ---- */
@@ -1437,7 +1447,7 @@ function preloadNeighbours() {
     const photo = viewerPhotos()[n];
     const pre = new Image();
     pre.src = photoUrl(photo);
-    if (state.slideshow) loadInfo(photo); // le texte arrive ainsi avec la photo
+    if (state.slideshow) loadInfo(photo).then(() => { if (state.slideshow && needsCaption(photo)) loadCaption(photo); }); // le texte arrive ainsi avec la photo
   }
 }
 
@@ -1445,9 +1455,39 @@ function preloadNeighbours() {
 
 async function renderInfo(photo) {
   showInfo(photo);
-  if (photo.info) return;
-  await loadInfo(photo);
+  if (!photo.info) {
+    await loadInfo(photo);
+    if (viewerPhoto() !== photo) return;
+    showInfo(photo);
+  }
+  if (!needsCaption(photo)) return;
+  await loadCaption(photo);
   if (viewerPhoto() === photo) showInfo(photo);
+}
+
+/* Texte ou date absents du fichier : Synology Photos les connaît peut-être. Après un échec, aucun essai pendant une minute. */
+const CAPTION_PAUSE_MS = 60000;
+let captionPausedUntil = 0;
+function needsCaption(photo) {
+  return Boolean(state.explorer && !photo.thumb && photo.info && !(photo.info.description && photo.info.taken) && !photo.caption && Date.now() >= captionPausedUntil);
+}
+
+function loadCaption(photo) {
+  photo.captionLoading = photo.captionLoading || askCaption(photo).then(() => { photo.captionLoading = null; });
+  return photo.captionLoading;
+}
+
+/* Très gros dossier : le NAS le lit en plusieurs demandes, poursuivies seulement pour la photo affichée. */
+const CAPTION_TRIES = 10;
+async function askCaption(photo) {
+  try {
+    for (let i = 0; i < CAPTION_TRIES; i++) {
+      const caption = await api('explore', { view: 'caption', path: photo.path });
+      if (!caption.pending) { photo.caption = caption; return; }
+      if (viewerPhoto() !== photo) return;
+    }
+  } catch (err) { /* facultatif */ }
+  captionPausedUntil = Date.now() + CAPTION_PAUSE_MS;
 }
 
 /* Une seule demande par photo ; après un échec, nouvel essai au prochain affichage. */
@@ -1462,14 +1502,8 @@ function loadInfo(photo) {
 function showInfo(photo) {
   const info = photo.info;
   const failed = !info && photo.infoFailed;
-  // Description de la photo, sinon nom du fichier (toujours présent dans le panneau).
-  // En diaporama : description seule, et date du fichier à défaut de date de prise de vue.
-  const known = info || failed;
-  const text = known ? (info && info.description) || (state.slideshow ? '' : photo.name) : '';
-  const date = info && info.taken ? info.taken.split('-').reverse().join('/')
-    : known && state.slideshow && photo.version ? new Date(photo.version * 1000).toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit', year: 'numeric' }) : '';
-  $('caption-text').textContent = text;
-  $('caption-date').textContent = text && date ? ` · ${date}` : date;
+  if (info || failed) showCaption(photo);
+  else $('caption-text').textContent = $('caption-date').textContent = '';
 
   $('info-name').textContent = photo.name;
   renderInfoList(photo);
@@ -1482,11 +1516,25 @@ function showInfo(photo) {
   showSlideText();
 }
 
-/* Deux parties : ce que contient le fichier, puis ce que sait Synology Photos. Les photos de l'espace
-   personnel n'ont que la seconde, car l'application ne lit pas leurs fichiers. */
+/* Texte et date : ceux du fichier, sinon ceux de Synology Photos, sinon le nom et la date du fichier. */
+function showCaption(photo) {
+  // En diaporama, le texte déjà montré ne change plus : une réponse tardive servira au prochain passage.
+  if (state.slideshow && slideTextSeq === viewerSeq) return;
+  const info = photo.info || {};
+  const more = photo.caption || {};
+  const waiting = !state.slideshow && (photo.captionLoading || needsCaption(photo)); // la date du fichier serait peut-être remplacée aussitôt
+  const taken = info.taken || more.taken;
+  const date = taken ? taken.split('-').reverse().join('/')
+    : photo.version && !waiting ? new Date((photo.date || photo.version) * 1000).toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit', year: 'numeric' }) : '';
+  $('caption-text').textContent = info.description || more.description || photo.name;
+  $('caption-date').textContent = date ? ` · ${date}` : '';
+}
+
+/* Deux parties : ce que contient le fichier, puis ce que sait Synology Photos. Dans l'espace
+   personnel, la première se limite à une description différente, lue seulement si l'on peut la modifier. */
 function renderInfoList(photo) {
   const { info, synology } = photo;
-  const shown = [photo, info, synology, photo.synologyError];
+  const shown = [photo, info, synology, photo.synologyError, editUndo];
   if (infoShown.length && shown.every((value, i) => value === infoShown[i])) return; // garde le mot-clé choisi
   const samePhoto = infoShown[0] === photo;
   infoShown = shown;
@@ -1498,12 +1546,16 @@ function renderInfoList(photo) {
   if (!samePhoto) tagCursor = { index: -1, inside: false };
   if (info) {
     const links = new Map(((synology && synology.links) || []).map(({ name, id }) => [name, id]));
-    if (photo.thumb) infoPart(list, 'Dans Synology Photos', info.details, links);
+    if (photo.thumb) personalInfo(list, photo, links);
     else {
-      infoPart(list, 'Dans le fichier', info.details, links);
+      const edit = (synology && synology.edit) || {};
+      const change = edit.allowed ? (part) => openEdit(photo, part) : null;
+      infoPart(list, 'Dans le fichier', info.details, links, '', change && (() => change('file')));
       if (state.explorer) {
         infoPart(list, 'Dans Synology Photos', synology ? synology.details : [], links,
-          photo.synologyError || (!synology ? '' : !synology.known ? 'Synology Photos ne connaît pas encore cette photo.' : synology.details.length ? '' : 'Aucune information.'));
+          photo.synologyError || (!synology ? '' : !synology.known ? 'Synology Photos ne connaît pas encore cette photo.' : synology.details.length ? '' : 'Aucune information.'), change && (() => change('synology')));
+        if (change) editLines(list, photo);
+        else if (edit.message && edit.reason !== 'unknown_photo') infoLine(list, 'p', edit.message, 'info-missing');
         if (!synology && !photo.synologyError) infoLine(list, 'p', 'Lecture…', 'info-wait');
       }
     }
@@ -1512,6 +1564,16 @@ function renderInfoList(photo) {
   if (key) tagCursor.index = infoTags().findIndex((tag) => `${tag.dataset.part} ${tag.textContent}` === key);
   renderTagCursor();
   showInfoMore();
+}
+
+/* Espace personnel : ce que sait Synology Photos, et la description du fichier si elle est différente. */
+function personalInfo(list, photo, links) {
+  const edit = (photo.synology && photo.synology.edit) || {};
+  const written = edit.allowed && edit.file_description !== edit.description && edit.file_description;
+  if (written) infoPart(list, 'Dans le fichier', [{ label: 'Description', value: written }], links, '', () => openEdit(photo, 'file'));
+  infoPart(list, 'Dans Synology Photos', photo.info.details, links, '', edit.allowed && (() => openEdit(photo, 'synology')));
+  if (edit.allowed) editLines(list, photo);
+  else if (edit.message || photo.synologyError) infoLine(list, 'p', edit.message || photo.synologyError, 'info-missing');
 }
 
 /* « Suite » en bas de la liste, tant qu'il reste quelque chose à lire. */
@@ -1528,23 +1590,33 @@ function infoLine(parent, name, text, className = '') {
   return el;
 }
 
-function infoPart(list, title, details, links, note = '') {
+function infoPart(list, title, details, links, note = '', change = null) {
   infoLine(list, 'h3', title);
   const rows = infoLine(list, 'dl', '');
   for (const { label, value, tags } of details) {
     infoLine(rows, 'dt', label);
+    if (change && label === 'Description') { infoAction(rows, 'dd', value, title, change); continue; }
     if (!tags || !tags.some((name) => links.has(name))) { infoLine(rows, 'dd', value); continue; }
     const dd = infoLine(rows, 'dd', '', 'info-tags');
     for (const name of tags) {
       const tag = infoLine(dd, 'span', name, links.has(name) ? 'info-tag link' : 'info-tag');
       if (!links.has(name)) continue;
-      tag.dataset.part = title;
-      tag.addEventListener('click', () => openTag({ id: links.get(name), name }));
-      tag.addEventListener('mouseenter', () => { tagCursor = { index: infoTags().indexOf(tag), inside: true }; renderTagCursor(); });
-      tag.addEventListener('mouseleave', () => { tagCursor.inside = false; renderTagCursor(); });
+      followPointer(tag, title, () => openTag({ id: links.get(name), name }));
     }
   }
   if (note) infoLine(list, 'p', note, 'info-missing');
+}
+
+function followPointer(el, part, action) {
+  el.dataset.part = part;
+  el.addEventListener('click', action);
+  el.addEventListener('mouseenter', () => { tagCursor = { index: infoTags().indexOf(el), inside: true }; renderTagCursor(); });
+  el.addEventListener('mouseleave', () => { tagCursor.inside = false; renderTagCursor(); });
+}
+
+/* Ligne qui se choisit comme un mot-clé, pour modifier un texte. */
+function infoAction(parent, name, text, part, action, className = '') {
+  followPointer(infoLine(parent, name, text, `info-edit ${className}`), part, action);
 }
 
 /* Partie « Synology Photos » : demandée seulement fenêtre ouverte, et pour la photo sur laquelle on s'arrête. */
@@ -1554,7 +1626,7 @@ let synologyAbort = null;
 function wantSynology(photo) {
   clearTimeout(synologyTimer);
   if (synologyAbort && synologyAbort.photo !== photo) { synologyAbort.abort(); synologyAbort = null; }
-  if (!state.infoOpen || !state.explorer || !photo || photo.thumb || photo.synology || synologyAbort) return;
+  if (!state.infoOpen || !photo || !(photo.thumb ? state.personal && state.personal.editable : state.explorer) || photo.synology || synologyAbort) return;
   synologyTimer = setTimeout(() => loadSynology(photo), SYNOLOGY_WAIT_MS);
 }
 
@@ -1564,7 +1636,8 @@ async function loadSynology(photo) {
   synologyAbort = request;
   photo.synologyError = '';
   try {
-    photo.synology = await api('explore', { view: 'info', path: photo.path, ...(photo.item ? { item: photo.item } : {}) }, { signal: request.signal });
+    photo.synology = photo.thumb ? await api('personal', { view: 'edit' }, { ...editBody({ id: photo.id }), signal: request.signal })
+      : await api('explore', { view: 'info', path: photo.path, ...(photo.item ? { item: photo.item } : {}), ...(state.editable ? { edit: 1 } : {}) }, { signal: request.signal });
   } catch (err) {
     if (request.signal.aborted) return;
     photo.synologyError = err.message || 'Synology Photos ne répond pas.'; // nouvel essai à la prochaine ouverture
@@ -1579,7 +1652,7 @@ let infoShown = [];
 let tagCursor = { index: -1, inside: false }; // dernier mot-clé atteint ; « inside » : il est choisi
 const INFO_SCROLL = 260;
 
-function infoTags() { return [...document.querySelectorAll('#info-list .info-tag.link')]; }
+function infoTags() { return [...document.querySelectorAll('#info-list .info-tag.link, #info-list .info-edit')]; }
 
 function renderTagCursor() {
   infoTags().forEach((tag, i) => tag.classList.toggle('focused', tagCursor.inside && i === tagCursor.index));
@@ -1587,7 +1660,7 @@ function renderTagCursor() {
 
 function tagVisible(tag) {
   const [box, view] = [tag.getBoundingClientRect(), $('info-list').getBoundingClientRect()];
-  return box.top >= view.top - 1 && box.bottom <= view.bottom + 1;
+  return box.top >= view.top - 1 && (box.bottom <= view.bottom + 1 || box.height > view.height && box.top < view.bottom - 60);
 }
 
 function chooseTag(index) {
@@ -1683,14 +1756,450 @@ function setupMap() {
 
 function setInfoOpen(open) {
   state.infoOpen = open;
+  if (!open) editUndo = null;
   $('viewer-screen').classList.toggle('info', open);
   if (open) $('info-list').scrollTop = 0; // le navigateur garde sinon la position d'avant la fermeture
   tagCursor = { index: -1, inside: false };
   renderTagCursor();
   const photo = viewerPhoto();
   if (photo) renderMap(photo);
+  if (photo && open) renderInfoList(photo); // sans l'annulation proposée avant la fermeture
   wantSynology(photo);
   if (open) showInfoMore();
+}
+
+/* ---------------- Modifier la description ---------------- */
+
+/* Le NAS fait tous les contrôles et écrit ; ici, la saisie et les messages. Sans réponse « oui » du NAS au
+   démarrage, rien de tout cela n'apparaît. */
+const EDIT_MAX = 1000;                       // comme sur le NAS
+const EDIT_TAG_MAX = 60;
+const EDIT_SAVE_SECONDS = 60, EDIT_SECONDS = 10; // sans réponse du NAS après ce délai : Wi-Fi coupé
+const EDIT_SUGGESTIONS = 6;
+const EDIT_CHECKS_MS = [3000, 6000, 12000, 30000]; // fichier pas encore à jour : quand redemander
+let editAsked = false;
+const EDIT_DRAFT_MS = 600000;
+let editDraft = null; // texte pas encore enregistré quand l'espace personnel s'est fermé de lui-même : { root, id, base, text, end }
+let editUndo = null; // dernière modification, annulable jusqu'à la fermeture de la fenêtre : { photo, text } ou { photo, add, remove }
+let editLibrary = null; // mots-clés de la photothèque, proposés pendant la saisie
+
+/* Après l'accueil, sans le retarder, et en https:// seulement. Une panne ne se voit pas. */
+function checkEditable() {
+  if (editAsked || !state.explorer || window.location.protocol !== 'https:') return;
+  editAsked = true;
+  api('edit', { view: 'status' }).then(({ editable }) => {
+    state.editable = editable === true;
+    const photo = state.editable && state.infoOpen && viewerPhoto();
+    if (photo && !photo.thumb) { photo.synology = null; wantSynology(photo); } // infos ouvertes avant la réponse
+  }, () => {});
+}
+
+function editBody(body) { return { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }; }
+
+async function editRequest(view, body, seconds = EDIT_SECONDS, action = 'edit') { return timedApi(action, { view }, seconds, editBody(body)); }
+
+async function timedApi(action, params, seconds, options = {}) {
+  const request = new AbortController();
+  const timer = setTimeout(() => request.abort(), seconds * 1000);
+  try {
+    return await api(action, params, { ...options, signal: request.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/* Infos de Synology Photos demandées tout de suite, avec ce qui est modifiable. */
+async function readEdit(photo) {
+  const synology = photo.thumb ? await editRequest('edit', { id: photo.id }, EDIT_SECONDS, 'personal') : await timedApi('explore', { view: 'info', path: photo.path, ...(photo.item ? { item: photo.item } : {}), edit: 1 }, EDIT_SECONDS);
+  photo.synology = synology;
+  if (photo.thumb && synology.thumb) photo.thumb = synology.thumb; // sa clé peut changer avec le fichier
+  return synology.edit || null;
+}
+
+function shownDescription(part) {
+  const row = ((part && part.details) || []).find(({ label }) => label === 'Description');
+  return row ? row.value : '';
+}
+
+function editLines(list, photo) {
+  const part = 'Dans Synology Photos';
+  const line = (text, action, kind = '') => infoAction(list, 'p', text, part, action, `add ${kind}`);
+  if (!shownDescription(photo.info) && !shownDescription(photo.synology) && !(photo.thumb && photo.synology.edit.file_description)) line('Ajouter une description', () => openEdit(photo, 'synology'));
+  line(photo.synology.edit.tags.length ? 'Modifier les mots-clés' : 'Ajouter des mots-clés', () => openTags(photo), 'tags');
+  if (!editUndo || editUndo.photo !== photo) return;
+  if (editUndo.text !== undefined) line('Rétablir le texte précédent', () => openEdit(photo, 'synology', editUndo.text));
+  else line('Annuler la dernière modification des mots-clés', () => { const { add, remove } = editUndo; if (openTags(photo)) sendEdit({ add, remove }); }, 'tags');
+}
+
+/* Synology Photos récrit le fichier avec ce qu'il connaît : sa description peut donc remplacer celle du fichier. */
+function differentTexts({ description, file_description: written }) {
+  return description && written && description !== written ? 'La description du fichier, différente, peut être remplacée par celle de Synology Photos.' : '';
+}
+
+/* Espace personnel fermé de lui-même pendant une saisie : le texte attend la même personne, dix minutes au plus. */
+function keepDraft() {
+  const { edit } = state;
+  const text = $('edit-input').value.trim();
+  if (!edit || !edit.photo.thumb || !text || text === edit.start) return false;
+  editDraft = { root: state.personal.root, id: edit.photo.id, base: edit.base, text, end: performance.now() + EDIT_DRAFT_MS };
+  setTimeout(() => { if (editDraft && performance.now() >= editDraft.end) editDraft = null; }, EDIT_DRAFT_MS + 1000);
+  return true;
+}
+
+function takeDraft(photo, base) {
+  const draft = editDraft;
+  if (!draft || !photo.thumb || draft.id !== photo.id || draft.base !== base) return '';
+  editDraft = null;
+  return draft.text;
+}
+
+/* Dans l'espace personnel, l'application ne garde rien sur le NAS. */
+function noCopy(edit) { return edit.copy === false && edit.writes_file ? 'Synology Photos modifie votre fichier d’origine, et aucune copie n’est gardée. ' : ''; }
+
+/* part : ligne choisie, dont le texte entier est repris. */
+function openEdit(photo, part, text = null) {
+  const edit = photo.synology && photo.synology.edit;
+  if (state.edit || state.exploring || !edit || !edit.allowed) return; // infos en cours de relecture
+  const sides = photo.thumb ? { file: edit.file_description, synology: edit.description }
+    : { file: shownDescription(photo.info) && edit.file_description, synology: shownDescription(photo.synology) && edit.description };
+  const draft = takeDraft(photo, 'text');
+  const start = draft || (text !== null ? text : sides[part] || '');
+  if (/[\n\u2028\u2029]/.test(start) || [...start].length > EDIT_MAX) {
+    toast('Cette description a plusieurs lignes ou est trop longue pour être modifiée sur la TV.', 6);
+    return;
+  }
+  if (state.slideshow) { stopSlideshow(); toast('Diaporama en pause.'); }
+  state.edit = { photo, base: 'text', old: edit.description, visible: sides.synology || sides.file || '', start: draft ? '' : start, mode: 'text', busy: false };
+  $('edit-input').value = start;
+  const other = sides[part === 'file' ? 'synology' : 'file'];
+  editMode('text', draft ? `${noCopy(edit)}Texte retrouvé, pas encore enregistré.` : edit.writes_file && other && other !== start ? noCopy(edit) + 'Le fichier et Synology Photos n’ont pas le même texte : les deux seront remplacés.'
+    : edit.writes_file ? noCopy(edit) : 'Ce format ne permet pas de modifier le fichier : le texte ira dans Synology Photos seulement.');
+  $('edit-panel').classList.remove('hidden');
+  $('edit-input').focus();
+}
+
+/* Mots-clés : chaque ajout ou retrait est enregistré aussitôt, et l'écran reste ouvert. */
+function openTags(photo) {
+  const edit = photo.synology && photo.synology.edit;
+  if (state.edit || state.exploring || !edit || !edit.allowed) return false;
+  if (state.slideshow) { stopSlideshow(); toast('Diaporama en pause.'); }
+  state.edit = { photo, base: 'tags', mode: 'tags', busy: false, tag: null, start: '' };
+  $('edit-input').value = takeDraft(photo, 'tags');
+  editLibrary = null;
+  editMode('tags', edit.writes_file ? noCopy(edit) + differentTexts(edit) : 'Ce format ne permet pas de modifier le fichier : les mots-clés iront dans Synology Photos seulement.');
+  $('edit-panel').classList.remove('hidden');
+  $('edit-input').focus();
+  api(photo.thumb ? 'personal' : 'explore', { view: 'tags' }).then(({ tags }) => {
+    if (!state.edit || state.edit.photo !== photo) return; // jamais les mots-clés d'un espace dans l'autre
+    editLibrary = tags.map(({ name }) => name);
+    suggestTags();
+  }, () => {});
+  return true;
+}
+
+const EDIT_MODES = { // titre, et bouton qui valide
+  text: ['Description', 'Enregistrer'],
+  erase: ['Effacer la description ?', 'Effacer'],
+  tags: ['Mots-clés', 'Ajouter'],
+  remove: ['Retirer ce mot-clé de la photo ?', 'Retirer'],
+  code: ['Code de modification', 'Valider'],
+};
+
+/* « text » et « tags » : saisie ; « erase » et « remove » : confirmation ; « code » : code de modification. Le texte tapé reste toujours. */
+function editMode(mode, message = '', error = false) {
+  state.edit.mode = mode;
+  [$('edit-title').textContent, $('edit-save').textContent] = EDIT_MODES[mode];
+  $('edit-cancel').textContent = mode === 'tags' ? 'Fermer' : 'Annuler';
+  $('edit-input').maxLength = EDIT_MAX;
+  $('edit-input').placeholder = mode === 'tags' ? 'Nouveau mot-clé (une virgule en sépare plusieurs)' : '';
+  $('edit-input').setAttribute('aria-label', EDIT_MODES[mode][0]);
+  $('edit-input').classList.toggle('hidden', mode !== 'text' && mode !== 'tags');
+  $('edit-code').classList.toggle('hidden', mode !== 'code');
+  renderEditTags();
+  suggestTags();
+  editMessage(message, error);
+}
+
+function editMessage(message, error = false) {
+  $('edit-message').textContent = message;
+  $('edit-message').classList.toggle('error', error);
+}
+
+function editButton(parent, text, action, note = '') {
+  const button = infoLine(parent, 'button', text);
+  button.type = 'button';
+  if (note) infoLine(button, 'small', note);
+  button.addEventListener('click', () => { if (!state.edit.busy) action(); });
+}
+
+function renderEditTags() {
+  const { mode, photo } = state.edit;
+  const edit = photo.synology && photo.synology.edit;
+  $('edit-tags').innerHTML = '';
+  if (mode !== 'tags' || !edit) return;
+  for (const { name, file, synology } of edit.tags) {
+    editButton($('edit-tags'), `${name} ✕`, () => {
+      state.edit.tag = name;
+      editMode('remove', `« ${name} »`);
+      $('edit-save').focus();
+    }, !synology ? 'fichier seulement' : !file && edit.writes_file ? 'Synology Photos seulement' : '');
+  }
+}
+
+/* « Plage » est proposé dès « pl », pour ne pas créer « plages ». Les accents ne comptent pas ici. */
+function suggestTags() {
+  const box = $('edit-suggestions');
+  box.innerHTML = '';
+  if (!state.edit || state.edit.mode !== 'tags' || !editLibrary) return;
+  const plain = (text) => text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  const typed = $('edit-input').value.split(',');
+  const wanted = plain(typed.pop().trim());
+  if (!wanted) return;
+  const edit = state.edit.photo.synology && state.edit.photo.synology.edit;
+  const mine = ((edit && edit.tags) || []).filter(({ synology }) => synology).map(({ name }) => name);
+  const found = editLibrary.filter((name) => plain(name).includes(wanted) && !mine.includes(name));
+  found.sort((a, b) => plain(b).startsWith(wanted) - plain(a).startsWith(wanted));
+  for (const name of found.slice(0, EDIT_SUGGESTIONS)) {
+    editButton(box, name, () => { $('edit-input').value = [...typed, name].join(', '); submitEdit(); });
+  }
+}
+
+function editInput() { return state.edit.mode === 'code' ? $('edit-code') : $('edit-input'); }
+
+function closeEdit() {
+  state.edit = null;
+  $('edit-code').value = '';
+  $('edit-input').blur();
+  $('edit-code').blur();
+  $('edit-panel').classList.add('hidden');
+  editBusy(false);
+}
+
+function editBusy(busy) {
+  if (state.edit) state.edit.busy = busy;
+  $('edit-panel').classList.toggle('busy', busy);
+}
+
+function cancelEdit() {
+  const { mode, base, busy, photo } = state.edit;
+  if (busy) return;
+  if (mode === base) { closeEdit(); if (base === 'tags' && viewerPhoto() === photo) showInfo(photo); return; }
+  $('edit-code').value = '';
+  editMode(base);
+  $('edit-input').focus();
+}
+
+function submitEdit() {
+  const { edit } = state;
+  if (!edit || edit.busy) return;
+  const text = $('edit-input').value.normalize('NFC').trim();
+  if (edit.mode === 'code') unlockEdit(edit);
+  else if (edit.mode === 'erase') sendEdit({ old: edit.old, new: '' });
+  else if (edit.mode === 'remove') sendEdit({ add: [], remove: [edit.tag] });
+  else if (edit.mode === 'tags') {
+    const add = [...new Set(text.split(',').map((name) => name.trim().replace(/\s+/g, ' ')).filter(Boolean))];
+    if (!add.length) { editMessage('Tapez un mot-clé, ou choisissez-en un pour le retirer.'); return; }
+    if (add.some((name) => [...name].length > EDIT_TAG_MAX)) { editMessage(`Mot-clé trop long : ${EDIT_TAG_MAX} caractères au plus.`, true); return; }
+    sendEdit({ add, remove: [] });
+  } else submitText(edit, text);
+}
+
+function submitText(edit, text) {
+  if (!text && !edit.visible) { closeEdit(); return; } // rien avant, rien après
+  const known = edit.photo.synology && edit.photo.synology.edit;
+  if (known && text === edit.old && (!known.writes_file || text === known.file_description)) { closeEdit(); toast('Aucun changement.'); return; }
+  if (text) { sendEdit({ old: edit.old, new: text }); return; }
+  editMode('erase', known && known.writes_file ? 'Elle sera effacée du fichier et de Synology Photos.' : 'Elle sera effacée de Synology Photos.');
+  $('edit-save').focus();
+}
+
+async function unlockEdit(edit) {
+  const code = $('edit-code').value.trim();
+  $('edit-code').value = '';
+  $('edit-save').focus(); // referme le clavier de la TV
+  editBusy(true);
+  editMessage('Vérification du code…');
+  try {
+    await editRequest('unlock', { code });
+  } catch (err) {
+    editBusy(false);
+    editMessage(err.status ? err.message : 'Le NAS ne répond pas.', true);
+    $('edit-code').focus();
+    return;
+  }
+  editBusy(false);
+  sendEdit(edit.body);
+}
+
+async function sendEdit(body) {
+  const { edit } = state;
+  const { photo } = edit;
+  edit.before = ((photo.synology && photo.synology.edit && photo.synology.edit.tags) || []).map(({ name }) => name.toLowerCase());
+  edit.body = body; // renvoyé seulement après la saisie du code, car rien n'a été fait avant
+  $('edit-save').focus();
+  editBusy(true);
+  editMessage('Enregistrement…');
+  let answer;
+  try {
+    answer = photo.thumb ? await editRequest('save', { id: photo.id, ...body }, EDIT_SAVE_SECONDS, 'personal')
+      : await editRequest('save', { path: photo.path, ...(photo.item ? { item: photo.item } : {}), ...body }, EDIT_SAVE_SECONDS);
+  } catch (err) {
+    if (state.edit === edit) await editFailed(edit, err);
+    return;
+  }
+  if (state.edit !== edit) return; // espace personnel fermé entre-temps
+  await editDone(edit, answer);
+}
+
+/* Modification enregistrée : la description ferme l'écran, les mots-clés le laissent ouvert pour le suivant. */
+async function editDone(edit, answer) {
+  const { photo, body, base } = edit;
+  if (answer.date) photo.date = answer.date;
+  if (base === 'text') {
+    const before = edit.visible; // ce que l'on voyait, même si seul le fichier l'avait
+    if (before && before !== body.new && !/[\u0000-\u001f\u2028\u2029]/.test(before)) editUndo = { photo, text: before };
+    closeEdit();
+    toast(answer.message, 6);
+  } else {
+    const added = body.add.filter((name) => !edit.before.includes(name.toLowerCase()));
+    if (added.length || body.remove.length) editUndo = { photo, add: body.remove, remove: added };
+    if (body.add.length) $('edit-input').value = '';
+    try { await readEdit(photo); } catch (err) { /* la liste se mettra à jour à la prochaine ouverture */ }
+    if (state.edit !== edit) return;
+    editBusy(false);
+    editMode('tags', answer.message);
+    $('edit-input').focus();
+  }
+  refreshInfo(photo, base === 'tags');
+  if (answer.result === 'pending') checkEdit(photo);
+}
+
+/* Infos du fichier et de Synology Photos relues après une modification ; l'image, elle, n'a pas changé. */
+async function refreshInfo(photo, keep = false) {
+  if (!keep) photo.synology = null;
+  photo.caption = null;
+  if (synologyAbort && synologyAbort.photo === photo) { synologyAbort.abort(); synologyAbort = null; }
+  try {
+    if (photo.thumb) personalTexts(photo, keep && photo.synology ? photo.synology.edit : await readEdit(photo));
+    else photo.info = await api('info', { path: photo.path });
+  } catch (err) { /* l'ancien texte du fichier reste affiché */ }
+  if (state.screen !== 'viewer' || viewerPhoto() !== photo) return;
+  if (needsCaption(photo)) loadCaption(photo).then(() => { if (viewerPhoto() === photo) showCaption(photo); });
+  showInfo(photo);
+}
+
+/* Les infos d'une photo personnelle sont venues avec la liste : seuls ses textes changent. */
+function personalTexts(photo, edit) {
+  if (!edit || !edit.allowed) return;
+  const names = edit.tags.filter(({ synology }) => synology).map(({ name }) => name).join(', ');
+  const details = photo.info.details.filter(({ label }) => label !== 'Description' && label !== 'Mots-clés');
+  if (edit.description) details.push({ label: 'Description', value: edit.description.replace(/\s+/g, ' ').slice(0, 300) });
+  if (names) details.push({ label: 'Mots-clés', value: names });
+  photo.info = { ...photo.info, description: edit.description, details };
+}
+
+/* Ce que le NAS dit maintenant correspond-il à la demande ? */
+function editReached(now, body) {
+  if (body.new !== undefined) return now.description === body.new;
+  const names = now.tags.filter(({ synology }) => synology).map(({ name }) => name.toLowerCase());
+  return body.add.every((name) => names.includes(name.toLowerCase())) && !body.remove.some((name) => names.includes(name.toLowerCase()));
+}
+
+async function editFailed(edit, err) {
+  const { photo, base, body } = edit;
+  const { error, description } = err.data || {};
+  const stay = (message) => {
+    editBusy(false);
+    editMode(base, message, true);
+    $('edit-input').focus();
+  };
+  const leave = (message) => {
+    closeEdit();
+    toast(message, 10);
+    refreshInfo(photo);
+  };
+  if (error === 'code_required') {
+    editBusy(false);
+    editMode('code', 'Il reste valable 30 minutes sur cet appareil.');
+    $('edit-code').focus();
+  } else if (error === 'conflict') {
+    edit.old = edit.visible = description;
+    stay(`La description vient d’être changée ailleurs : « ${description || 'aucun texte'} ». Enregistrer de nouveau la remplacera.`);
+  } else if (['right_lost', 'not_editable', 'edit_disabled', 'suspended', 'no_edit_code', 'not_found', 'unknown_photo'].includes(error)) {
+    leave(err.message);
+  } else if (!err.status || !error || ['unsure', 'cache_full', 'partial', 'tag_not_added', 'slow'].includes(error)) {
+    // Réponse perdue : peut-être enregistré. Relire, et ne jamais renvoyer de soi-même.
+    editMessage('Pas de confirmation : vérification…');
+    const same = body.new !== undefined && body.new === edit.old; // relire ne prouverait rien
+    let now = null;
+    try {
+      now = await readEdit(photo) || { allowed: false, message: 'Cette photo n’est plus modifiable.' };
+    } catch (failure) { /* NAS toujours injoignable */ }
+    if (state.edit !== edit) return;
+    if (now && !now.allowed) leave(now.message || 'Cette photo n’est plus modifiable.');
+    else if (now && !same && editReached(now, body)) {
+      await editDone(edit, photo.thumb ? { message: 'Enregistré dans Synology Photos. Le fichier n’a pas pu être contrôlé.' }
+        : { result: 'pending', message: 'Enregistré dans Synology Photos, fichier en cours de mise à jour.' });
+    } else if (now) {
+      edit.old = now.description;
+      stay(['partial', 'tag_not_added', 'cache_full', 'slow'].includes(error) ? err.message : 'Modification non confirmée. Attendez une minute, puis vérifiez les infos de la photo avant de recommencer.');
+    } else stay('Le NAS ne répond pas : la modification a peut-être été faite. Vérifiez les infos de la photo avant de recommencer.');
+  } else stay(err.message);
+}
+
+/* Fichier pas encore à jour : redemandé quelques fois, même si l'on est passé à une autre photo. */
+async function checkEdit(photo) {
+  for (const wait of EDIT_CHECKS_MS) {
+    await new Promise((resolve) => { setTimeout(resolve, wait); });
+    try {
+      const { result } = await editRequest('check', { path: photo.path }, EDIT_SAVE_SECONDS);
+      if (result === 'pending') continue;
+      if (result === 'saved') toast('Le fichier de la photo est à jour.');
+    } catch (err) {
+      if (!err.data || err.data.error !== 'suspended') continue;
+      toast(err.message, 10);
+    }
+    refreshInfo(photo, Boolean(state.edit)); // un écran de saisie ouvert garde ses infos
+    return;
+  }
+}
+
+function setupEdit() {
+  $('edit-save').addEventListener('click', submitEdit);
+  $('edit-cancel').addEventListener('click', cancelEdit);
+  $('edit-input').addEventListener('input', suggestTags);
+}
+
+/* ▲ ▼ : champ, boutons, propositions, mots-clés ; ◀ ▶ dans une ligne. */
+function moveEdit(code) {
+  const rows = [[editInput()], ...['edit-buttons', 'edit-suggestions', 'edit-tags'].map((id) => [...$(id).children])]
+    .filter((row) => row.length && !row[0].classList.contains('hidden'));
+  const at = rows.findIndex((row) => row.includes(document.activeElement));
+  if (at < 0) { rows[0][0].focus(); return; }
+  const row = rows[at];
+  const step = code === 37 || code === 38 ? -1 : 1;
+  const next = code === 37 || code === 39 ? row[row.indexOf(document.activeElement) + step] : (rows[at + step] || [])[0];
+  if (next) next.focus();
+}
+
+/* Tout ce qui n'est pas traité ici va dans le champ. */
+function editKey(event, { isBack, isOk }) {
+  const { keyCode: code, key } = event;
+  if (event.isComposing || code === 229) return; // lettre en cours de composition
+  const active = document.activeElement;
+  const typing = active === editInput();
+  if (state.edit.busy) { /* attendre la réponse du NAS */ }
+  else if (isBack && !(typing && key === 'Backspace')) {
+    if (keyboardOpen) $('edit-save').focus(); // le premier Retour ferme le clavier, le second annule
+    else if (key !== 'Backspace' && Date.now() - keyboardClosedAt > 400) cancelEdit();
+  } else if (isOk) {
+    if (event.repeat) { /* OK encore appuyé depuis la fenêtre d'infos */ }
+    else if (active.tagName === 'BUTTON') active.click();
+    else submitEdit();
+  } else if (code === 38 || code === 40 || (!typing && (code === 37 || code === 39))) moveEdit(code);
+  else if (!typing && !active.closest('#edit-box')) editInput().focus();
+  else if (code < 403 || code > 406) return; // les touches de couleur n'ont pas d'effet ici
+  event.preventDefault();
 }
 
 function neighbourIndex(delta) {
@@ -1946,7 +2455,7 @@ function stopSlideshow() {
   updateMusic();
   hideSlideText();
   wakeTexts();
-  if (viewerPhoto()) showInfo(viewerPhoto());
+  if (viewerPhoto()) renderInfo(viewerPhoto());
 }
 
 /* ---- Musique du diaporama ---- */
@@ -2234,6 +2743,7 @@ document.addEventListener('keydown', (event) => {
     return;
   }
 
+  if (state.edit) { editKey(event, { isBack, isOk }); return; }
   if (state.screen === 'search') { searchKey(event, { isBack, isOk }); return; }
   if (state.screen === 'personal') { personalKey(event, { isBack, isOk }); return; }
 
@@ -2294,6 +2804,7 @@ document.addEventListener('keydown', (event) => {
   setupGridScroll();
   setupHeader();
   setupSearch();
+  setupEdit();
   setupPersonal();
   setupMap();
   loadSlideSeconds();

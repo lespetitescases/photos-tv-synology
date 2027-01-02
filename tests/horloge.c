@@ -1,8 +1,12 @@
 /* Horloge de PHP avancée par les tests : LD_PRELOAD, décalage en secondes lu dans $HORLOGE.
-   Les durées (CLOCK_MONOTONIC) et les dates des fichiers restent réelles. */
+   Les durées (CLOCK_MONOTONIC) et les dates des fichiers restent réelles.
+   Place libre du disque, en octets : lue dans le fichier $HORLOGE.place, s'il existe. */
 #define _GNU_SOURCE
+#include <dlfcn.h>
 #include <fcntl.h>
+#include <stdio.h>
 #include <stdlib.h>
+#include <sys/statvfs.h>
 #include <sys/syscall.h>
 #include <sys/time.h>
 #include <time.h>
@@ -43,3 +47,21 @@ time_t time(time_t *out)
     if (out) *out = ts.tv_sec;
     return ts.tv_sec;
 }
+
+int statvfs(const char *restrict path, struct statvfs *restrict found)
+{
+    int (*real)(const char *, struct statvfs *) = dlsym(RTLD_NEXT, "statvfs");
+    int result = real(path, found);
+    char name[4096];
+    snprintf(name, sizeof name, "%s.place", getenv("HORLOGE") ? getenv("HORLOGE") : "");
+    FILE *file = fopen(name, "r");
+    unsigned long long bytes;
+    if (file && result == 0 && fscanf(file, "%llu", &bytes) == 1) {
+        found->f_bsize = found->f_frsize = 1;
+        found->f_bavail = found->f_bfree = bytes;
+    }
+    if (file) fclose(file);
+    return result;
+}
+
+int statvfs64(const char *restrict path, struct statvfs64 *restrict found) __attribute__((alias("statvfs")));

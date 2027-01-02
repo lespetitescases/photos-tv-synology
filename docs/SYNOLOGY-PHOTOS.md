@@ -14,7 +14,7 @@ bouton Explorer n'apparaît pas.
 | Étape | Où | Ce que vous faites |
 |---|---|---|
 | [0](#0-avant-de-commencer) | File Station | Relever le volume, sauvegarder `config.php` |
-| [1](#1-préparer-le-compte-réservé-à-lapplication) | Panneau de configuration, Synology Photos | Préparer un compte qui peut seulement regarder les photos |
+| [1](#1-préparer-le-compte-réservé-à-lapplication) | Panneau de configuration, Synology Photos | Préparer un compte qui ne sert qu'à l'application |
 | [2](#2-créer-le-dossier-partagé-privé) | Panneau de configuration | Créer le dossier partagé `photos-tv-prive` |
 | [3](#3-déposer-le-fichier-comptetxt) | Ordinateur, File Station | Y déposer l'identifiant et le mot de passe |
 | [4](#4-autoriser-php-à-ouvrir-ce-dossier-open_basedir) | Web Station | Autoriser PHP à ouvrir ce dossier (`open_basedir`) |
@@ -64,15 +64,23 @@ d'erreur, il suffira de le remettre.
 N'utilisez **ni votre compte personnel, ni un compte administrateur** : le mot de
 passe sera écrit dans un fichier. Pour voir vos photos personnelles, utilisez plutôt le
 bouton [Espace personnel](ESPACE-PERSONNEL.md), qui n'enregistre pas votre mot de passe. Ce
-compte doit seulement pouvoir regarder les photos.
+compte aura accès à toutes les photos de l'espace partagé : lisez d'abord
+[ce qu'il permet](#ce-quil-faut-savoir-sur-la-sécurité).
 
 1. **Panneau de configuration → Utilisateur et groupe → Créer**. Nom, par exemple :
    `photos-tv`.
 2. Choisissez un mot de passe long, utilisé nulle part ailleurs. Notez-le pour
    l'étape 3.
 3. **Rejoindre les groupes** : laissez seulement `users`, jamais `administrators`.
-4. **Attribuer les autorisations des dossiers partagés** : **Lecture seule** sur
-   `photo`, **Pas d'accès** sur tous les autres.
+4. **Attribuer les autorisations des dossiers partagés** : **Pas d'accès** sur tous,
+   `photo` compris : ce compte ne peut alors pas ouvrir les photos avec File Station.
+   Explorer passe par Synology Photos, qui a ses propres autorisations. S'il ne montre
+   aucune photo à l'étape 6, mettez **Lecture seule** sur `photo`. Si vous changez ce
+   réglage plus tard, [cherchez](../README.md#rechercher-un-texte) un mot que vos photos
+   contiennent, mais jamais cherché jusque-là : les listes d'Explorer sont gardées une
+   heure et peuvent cacher un refus. Vérifiez aussi la colonne **Aperçu** : elle doit
+   afficher **Pas d'accès** partout. Un groupe peut donner plus de droits que ce que vous avez coché pour
+   le compte, et c'est l'Aperçu qui montre le résultat.
 5. **Attribuer des autorisations d'applications** : **Autoriser** pour Synology
    Photos, **Refuser** pour les autres.
 6. Terminez avec **Appliquer**. N'activez pas la double authentification pour ce
@@ -84,16 +92,22 @@ Autorisez ensuite ce compte dans Synology Photos :
    **Compte**, puis **Paramètres → Espace partagé**.
 2. Vérifiez que **Activer l'espace partagé** est coché, puis cliquez sur **Définir
    les autorisations d'accès**.
-3. Donnez au compte le niveau **Personnalisé**, et non **Accès complet**.
-4. Avec **Attribuer**, donnez-lui le rôle qui permet seulement de consulter
-   (**Visionneuse** dans l'aide de Synology) sur les dossiers à montrer. Un compte
-   Personnalisé ne voit aucun dossier sans cette étape.
+3. Donnez au compte le niveau **Accès complet**. Synology Photos refuse à un compte
+   **Personnalisé** les dates, les lieux, les personnes et la recherche, même sur les dossiers
+   qu'on lui attribue : Explorer ne montrerait que des messages d'erreur.
 
-> **Par personne ne demande aucun droit de plus.** L'aide de Synology réserve les albums de
-> personnes de l'espace partagé au niveau Accès complet, mais la liste que lit l'application
-> est aussi donnée à un compte Personnalisé. Si votre NAS la refuse, **n'élevez pas le compte
-> en Accès complet** : ce niveau permet de gérer tout l'espace partagé, et le mot de passe est
-> écrit en clair. Passez-vous plutôt de ce menu ; le reste d'Explorer fonctionne sans lui.
+> **⚠️ Ce que permet l'Accès complet.** Avec l'identifiant et le mot de passe de ce compte, on
+> peut voir, modifier, déplacer et supprimer toutes les photos de l'espace partagé dans Synology
+> Photos, et y régler les droits des autres utilisateurs. Les autorisations de dossiers de DSM n'y
+> changent rien. L'application, elle, ne fait que lire, sauf si vous [activez la
+> modification](MODIFIER-LES-PHOTOS.md). Gardez donc `compte.txt` dans un dossier
+> privé, et une sauvegarde de vos photos. **Si ce risque ne vous convient pas, n'activez pas
+> Explorer** : les dossiers, le diaporama et les infos écrites dans les photos marchent sans lui.
+
+**Votre compte est déjà en « Personnalisé »**, comme ce guide le demandait avant ? Si vous
+acceptez ce que permet l'Accès complet, changez seulement son niveau, puis rouvrez Explorer.
+S'il refuse encore, déposez de nouveau `compte.txt`, sans rien y changer : l'application se
+reconnecte. `config.php` ne change pas.
 
 Pour que **Par personne** montre quelque chose, la reconnaissance des visages doit être active
 pour l'espace partagé dans Synology Photos, et vous devez y
@@ -285,7 +299,7 @@ même sans rien y changer : elle réessaie aussitôt.
 | « Le mot de passe du compte a expiré… » | Changez-le dans DSM, puis dans `compte.txt` |
 | « Connexion à DSM impossible… » | Réessayez après 10 minutes ; notez le code s'il y en a un |
 | « Le compte n'a pas le droit d'utiliser Synology Photos… » | **Autoriser** pour Synology Photos (étape 1) |
-| « Le compte n'a pas accès à l'espace partagé… » | Autorisations dans Synology Photos (fin de l'étape 1) |
+| « Le compte n'a pas accès à l'espace partagé… » | Niveau **Accès complet** dans Synology Photos (fin de l'étape 1) |
 
 Sinon, l'application réessaie d'elle-même après 10 minutes, sauf dans les deux
 premiers cas.
@@ -307,7 +321,7 @@ premiers cas.
 | Un lieu ou un mot-clé manque | Attendez une heure après son ajout. Une photo sans position GPS n'a pas de lieu |
 | « Aucune personne nommée… » | Donnez un nom aux visages dans l'espace partagé de Synology Photos, puis attendez une heure |
 | Une personne manque | Elle n'a pas de nom, elle est masquée dans Synology Photos, ou elle a été nommée il y a moins d'une heure |
-| « Synology Photos ne donne pas les personnes à ce compte… » | Vérifiez que la reconnaissance des visages est active et que le compte voit bien les dossiers (étape 1). Ne lui donnez pas l'Accès complet |
+| « Synology Photos ne donne pas les personnes à ce compte… » | Vérifiez que le compte est en **Accès complet** (étape 1) et que la reconnaissance des visages est active |
 | « Aucun résultat. Vérifiez les accents… » | « ete » ne trouve pas « été ». Essayez aussi un autre mot |
 | « Synology Photos a trouvé des éléments, mais l'application ne peut pas les afficher… » | Ce sont des vidéos, des formats non pris en charge ou des fichiers déplacés depuis |
 | « Recherche trop longue : arrêtée après 10 secondes… » | Réessayez, ou tapez un texte plus précis. Le reste d'Explorer continue de fonctionner |
@@ -322,7 +336,7 @@ informations du fichier restent affichées dans tous les cas.
 |---|---|
 | Synology Photos arrêté ou trop lent (plus de 4 secondes) | Fermez puis rouvrez le panneau ; sinon, voyez [ci-dessus](#synology-photos-ne-répond-pas) |
 | « Synology Photos ne connaît pas encore cette photo. » | Attendez qu'il ait fini de l'indexer |
-| Même message, pour tout un dossier | Dossier non autorisé pour le compte : autorisations dans Synology Photos (fin de l'étape 1) |
+| Même message, pour tout un dossier | Dossier pas encore indexé, ou compte qui n'est pas en **Accès complet** (fin de l'étape 1) |
 | Un mot-clé ne s'ouvre pas | Il est écrit dans le fichier, mais absent de Synology Photos |
 
 ### Des photos manquent
@@ -330,7 +344,7 @@ informations du fichier restent affichées dans tous les cas.
 - Une photo ajoutée peut mettre **une heure** à apparaître dans Explorer, le temps que
   l'application redemande la liste. Elle doit aussi avoir été indexée par Synology
   Photos.
-- Le compte ne voit que les dossiers autorisés dans Synology Photos (étape 1).
+- Le compte doit être en **Accès complet** dans Synology Photos (étape 1).
 - Les nombres sont annoncés avec « environ » : Synology Photos compte aussi des
   fichiers que l'application n'affiche pas, comme les vidéos.
 - Les dates sont celles de Synology Photos. Une photo numérisée ou sans date de prise
@@ -350,11 +364,15 @@ informations du fichier restent affichées dans tous les cas.
 
 - Le mot de passe est écrit **en clair** dans `compte.txt`. Un administrateur du NAS
   peut le lire, ainsi qu'un autre site de Web Station si son `open_basedir` contient ce
-  dossier. Les sauvegardes de ce dossier le contiennent aussi. C'est pourquoi le compte
-  ne doit rien pouvoir modifier.
+  dossier. Les sauvegardes de ce dossier le contiennent aussi. Or ce compte
+  peut modifier et supprimer les photos de l'espace partagé dans Synology Photos.
+- Pour limiter ce risque : un mot de passe long, utilisé nulle part ailleurs, aucune autre
+  application autorisée que Synology Photos, **Pas d'accès** sur les dossiers partagés, et une
+  sauvegarde des photos.
 - L'application n'envoie le mot de passe qu'à DSM, à l'intérieur du NAS. Il n'est ni
   transmis à la TV, ni écrit dans le cache ou dans un message.
-- L'application ne demande que des lectures à Synology Photos. Aucun port n'est à
+- L'application ne demande que des lectures à Synology Photos, sauf si vous [activez la
+  modification](MODIFIER-LES-PHOTOS.md). Aucun port n'est à
   ouvrir, ni sur le NAS ni sur la box.
 
 ## Sources

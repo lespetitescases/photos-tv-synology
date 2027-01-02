@@ -5,8 +5,9 @@
  *
  * - HTTPS obligatoire. L'identifiant, le mot de passe et le code servent une fois et ne sont écrits nulle part.
  * - Le NAS garde seulement le jeton donné par DSM, chiffré avec une clé qui n'existe que dans le cookie de la TV.
- * - Un compte administrateur est accepté, et DSM donne alors tous ses droits au jeton : la lecture seule
- *   vient de la liste fermée ci-dessous. La TV ne choisit jamais la fonction appelée.
+ * - Un compte administrateur est accepté, et DSM donne alors tous ses droits au jeton : la protection
+ *   vient des deux listes fermées ci-dessous. La TV ne choisit jamais la fonction appelée.
+ * - Les écritures (description et mots-clés) n'existent qu'avec 'personal_edit' => true dans config.php : voir edit.php.
  * - Aucune photo, liste ni carte n'est écrite dans le cache.
  */
 declare(strict_types=1);
@@ -19,6 +20,15 @@ const PERSONAL_READ_ONLY = [
     'SYNO.Foto.Browse.Item' => ['count', 'list', 'list_with_filter', 'get'],
     'SYNO.Foto.Browse.Timeline' => ['get'],
     'SYNO.Foto.Thumbnail' => ['get'],
+    'SYNO.Foto.Browse.GeneralTag' => ['list'],
+    'SYNO.Foto.Download' => ['download'],
+];
+// Seules écritures, chacune avec ses champs exacts. Jamais « FotoTeam » : l'espace partagé a ses propres règles.
+const PERSONAL_WRITE = [
+    'description' => ['SYNO.Foto.Browse.Item', 'set', 2, ['id', 'description']],
+    'create_tag' => ['SYNO.Foto.Browse.GeneralTag', 'create', 1, ['name']],
+    'add_tag' => ['SYNO.Foto.Browse.Item', 'add_tag', 1, ['id', 'tag']],
+    'remove_tag' => ['SYNO.Foto.Browse.Item', 'remove_tag', 1, ['id', 'tag']],
 ];
 // « __Host- » : le navigateur refuse ce cookie s'il ne vient pas de cette adresse, en HTTPS.
 const PERSONAL_COOKIE = '__Host-photos_perso';
@@ -31,6 +41,7 @@ const PERSONAL_ATTEMPTS = 3;  // refus avant l'attente, pour tous les appareils 
 const PERSONAL_WAIT = 600;
 const PERSONAL_BODY_MAX = 4096;
 const PERSONAL_IMAGE_MAX = 16 * 1024 * 1024;
+const PERSONAL_FILE_MAX = 40 * 1024 * 1024; // fichier d'origine contrôlé en mémoire
 const PERSONAL_SIZES = [480 => 'm', 1920 => 'xl']; // largeur demandée par la TV => taille de Synology Photos
 const PERSONAL_GUARD = "<?php exit; ?>\n"; // Nginx ignore .htaccess : ouvert, le fichier ne montre rien
 
@@ -74,17 +85,21 @@ final class PersonalPhotos
         $this->access['sid'] = $sid;
     }
 
-    /** Vérifie que l'espace personnel est accessible, et rend le numéro de son premier dossier. */
-    public function root(): int
+    /**
+     * Vérifie que l'espace personnel est accessible.
+     * @return array{root: int, user: ?int} numéros de son premier dossier et de son propriétaire
+     */
+    public function space(): array
     {
-        if (($this->read('SYNO.Foto.UserInfo', 'me', [], 1)['enabled'] ?? true) === false) {
+        $me = $this->read('SYNO.Foto.UserInfo', 'me', [], 1);
+        if (($me['enabled'] ?? true) === false) {
             throw self::spaceOff();
         }
         $id = $this->read('SYNO.Foto.Browse.Folder', 'get', [])['folder']['id'] ?? null;
         if (!is_int($id)) {
             throw self::unexpected();
         }
-        return $id;
+        return ['root' => $id, 'user' => is_int($me['id'] ?? null) ? $me['id'] : null];
     }
 
     /** Ferme la session dans DSM ; une panne n'empêche pas de l'oublier ici. */
@@ -132,6 +147,60 @@ final class PersonalPhotos
         return [$type, $text];
     }
 
+    /* ---- Modifier une photo : mêmes étapes que dans l'espace partagé, voir edit.php ---- */
+
+    /** Étape d'une modification : son propre délai. */
+    public function step(float $seconds): void
+    {
+        $this->end = microtime(true) + $seconds;
+    }
+
+    /** Une seule photo à la fois, jamais renvoyée. @return array{code: int, data: array} code 0 : réussite */
+    public function write(string $what, array $params): array
+    {
+        [$api, $method, $version] = allowedWrite(PERSONAL_WRITE, $what, $params);
+        $answer = $this->call($api, $method, $params, $version, true);
+        if (in_array($answer['code'], [106, 107, 119], true)) {
+            throw self::readError($answer['code']);
+        }
+        return $answer;
+    }
+
+    public function item(int $id): ?array
+    {
+        $item = personalList($this->read('SYNO.Foto.Browse.Item', 'get', ['id' => [$id], 'additional' => ['thumbnail', 'description', 'tag']], 1))[0] ?? null;
+        return ($item['id'] ?? null) === $id ? $item : null;
+    }
+
+    /** @return list<string> mots-clés de cet espace */
+    public function tags(): array
+    {
+        $names = [];
+        for ($offset = 0; $offset < 5000; $offset += 500) {
+            $list = personalList($this->read('SYNO.Foto.Browse.GeneralTag', 'list', ['offset' => $offset, 'limit' => 500], 1));
+            array_push($names, ...array_filter(array_map(metaText(...), array_column($list, 'name')), static fn(string $name): bool => $name !== ''));
+            if (count($list) < 500) {
+                break;
+            }
+        }
+        return $names;
+    }
+
+    /** Fichier d'origine, ou son début seulement, lu par Synology Photos. Null s'il ne le donne pas ou s'il est trop gros. */
+    public function original(array $item, int $bytes = 0): ?string
+    {
+        $thumb = $item['additional']['thumbnail'] ?? null;
+        if (!is_int($thumb['unit_id'] ?? null) || !is_string($thumb['cache_key'] ?? null)) {
+            return null;
+        }
+        [$status, $text] = $this->post('SYNO.Foto.Download', 'download', ['unit_id' => [$thumb['unit_id']], 'cache_key' => $thumb['cache_key']], 1, false, $bytes);
+        $json = str_starts_with($text, '{') ? json_decode($text, true) : null;
+        if (is_array($json)) {
+            throw self::readError((int)($json['error']['code'] ?? 0));
+        }
+        return in_array($status, [200, 206], true) && $text !== '' ? $text : null;
+    }
+
     /** DSM peut renvoyer vers HTTPS : seules ces deux adresses fixes sont essayées, avant d'envoyer le mot de passe. */
     public function findDsm(): void
     {
@@ -151,9 +220,9 @@ final class PersonalPhotos
     }
 
     /** @return array{code: int, data: array, errors: array} code 0 : réussite */
-    private function call(string $api, string $method, #[SensitiveParameter] array $params, int $version): array
+    private function call(string $api, string $method, #[SensitiveParameter] array $params, int $version, bool $write = false): array
     {
-        [$status, $text] = $this->post($api, $method, $params, $version);
+        [$status, $text] = $this->post($api, $method, $params, $version, $write);
         $json = json_decode($text, true);
         if ($status === 0 || !is_array($json) || !is_bool($json['success'] ?? null)) {
             throw self::down();
@@ -164,9 +233,11 @@ final class PersonalPhotos
     }
 
     /** @return array{int, string} code HTTP (0 : pas de réponse) et contenu */
-    private function post(string $api, string $method, #[SensitiveParameter] array $params, int $version): array
+    private function post(string $api, string $method, #[SensitiveParameter] array $params, int $version, bool $write = false, int $bytes = 0): array
     {
-        if (!in_array($method, PERSONAL_READ_ONLY[$api] ?? [], true)) {
+        $allowed = $write ? in_array([$api, $method, $version], array_map(static fn(array $one): array => array_slice($one, 0, 3), PERSONAL_WRITE), true)
+            : in_array($method, PERSONAL_READ_ONLY[$api] ?? [], true);
+        if (!$allowed) {
             throw new LogicException('fonction non autorisée');
         }
         $left = $this->end - microtime(true);
@@ -180,6 +251,10 @@ final class PersonalPhotos
         if ($this->access['sid'] !== '') {
             $headers[] = 'Cookie: id=' . $this->access['sid'];
         }
+        if ($bytes > 0) {
+            $headers[] = 'Range: bytes=0-' . ($bytes - 1);
+        }
+        $max = $api === 'SYNO.Foto.Download' ? PERSONAL_FILE_MAX : PERSONAL_IMAGE_MAX;
         $text = '';
         $this->curl ??= curl_init();
         curl_setopt_array($this->curl, [
@@ -187,10 +262,11 @@ final class PersonalPhotos
             CURLOPT_POST => true,
             CURLOPT_POSTFIELDS => http_build_query(['api' => $api, 'method' => $method, 'version' => $version] + $params),
             CURLOPT_HTTPHEADER => $headers,
-            CURLOPT_WRITEFUNCTION => static function (CurlHandle $curl, string $part) use (&$text): int {
+            CURLOPT_WRITEFUNCTION => static function (CurlHandle $curl, string $part) use (&$text, $max): int {
                 $text .= $part;
-                return strlen($text) > PERSONAL_IMAGE_MAX ? 0 : strlen($part); // 0 : arrêt
+                return strlen($text) > $max ? 0 : strlen($part); // 0 : arrêt
             },
+            CURLOPT_FRESH_CONNECT => $write, // sur une connexion déjà fermée par DSM, curl renverrait la demande de lui-même
             CURLOPT_FOLLOWLOCATION => false,
             CURLOPT_PROXY => '',
             CURLOPT_CONNECTTIMEOUT_MS => 2000,
@@ -492,7 +568,7 @@ function loginPersonal(array $config, PersonalStore $store, string $cacheDir): a
     }
     $write(0, 0);
     try {
-        $data = ['access' => $photos->access, 'root' => $photos->root(), 'opened' => time(), 'active' => time()];
+        $data = ['access' => $photos->access] + $photos->space() + ['opened' => time(), 'active' => time()];
         closePersonal($config, $store); // session précédente de cette TV
         $key = random_bytes(32);
         if (!$store->locked(static fn(): bool => $store->save($key, $data))) {
@@ -529,18 +605,18 @@ function handlePersonal(array $config, bool $authenticated, string $cacheDir, st
     ini_set('zend.exception_ignore_args', '1');
     try {
         $view = is_string($_GET['view'] ?? null) ? $_GET['view'] : '';
-        checkPersonalRequest($config, $authenticated, in_array($view, ['login', 'close', 'alive'], true));
+        checkPersonalRequest($config, $authenticated, in_array($view, ['login', 'close', 'alive', 'edit', 'save'], true));
         $store = new PersonalStore($cacheDir);
         if ($view === 'close') {
             quitPersonal($config, $store);
             jsonOut(['open' => false]);
         }
         if ($view === 'login' || $view === 'alive') {
-            jsonOut(personalState($view === 'login' ? loginPersonal($config, $store, $cacheDir) : prolongPersonal($config, $store)));
+            jsonOut(personalState($config, $view === 'login' ? loginPersonal($config, $store, $cacheDir) : prolongPersonal($config, $store)));
         }
         if ($view === 'status') {
             try {
-                jsonOut(personalState(openPersonal($config, $store)));
+                jsonOut(personalState($config, openPersonal($config, $store)));
             } catch (PersonalError) {
                 jsonOut(['open' => false]);
             }
@@ -553,8 +629,10 @@ function handlePersonal(array $config, bool $authenticated, string $cacheDir, st
             'photos' => personalPage($photos, mapSettings($config), $cacheDir),
             'image' => personalImage($photos),
             'map' => personalMap($photos, mapSettings($config), $cacheDir, $secret),
-            default => null,
+            default => personalEditable($config) ? handlePersonalEdit($view, $photos, $session, $cacheDir) : null,
         };
+    } catch (EditError $error) {
+        jsonOut(['error' => $error->reason, 'message' => $error->getMessage()] + $error->more, $error->status);
     } catch (PersonalError $error) {
         if ($error->reason === 'personal_closed' && isset($session)) { // fermée par DSM
             try {
@@ -591,9 +669,15 @@ function checkPersonalRequest(array $config, bool $authenticated, bool $writes):
     }
 }
 
-function personalState(array $session): array
+function personalState(array $config, array $session): array
 {
-    return ['open' => true, 'root' => $session['root']] + PersonalStore::left($session);
+    return ['open' => true, 'root' => $session['root']] + (personalEditable($config) ? ['editable' => true] : []) + PersonalStore::left($session);
+}
+
+/** Modifier ses propres photos : seulement si config.php contient 'personal_edit' => true. */
+function personalEditable(array $config): bool
+{
+    return ($config['personal_edit'] ?? false) === true && loadEdit();
 }
 
 /** Nombre facultatif de l'adresse ; présent mais invalide, il est refusé. */
@@ -738,7 +822,7 @@ function personalPhoto(array $item, array $map): array
     $text = static fn(mixed $value): string => is_scalar($value) ? metaText((string)$value) : '';
     $time = is_int($item['time'] ?? null) ? $item['time'] : 0;
     $position = photosPosition($more);
-    $description = $text($more['description'] ?? '');
+    $description = descriptionText(['ImageDescription' => $text($more['description'] ?? '')], [], pathinfo($item['filename'], PATHINFO_FILENAME));
     $tags = is_array($more['tag'] ?? null) ? array_column(array_filter($more['tag'], 'is_array'), 'name') : [];
     $rows = photosRows($item) + ['Mots-clés' => implode(', ', array_filter(array_map($text, $tags)))];
     $details = [];

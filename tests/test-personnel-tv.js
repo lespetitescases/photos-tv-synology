@@ -212,9 +212,15 @@ const tests = {
     await remote(GREEN);
     await pick('sous-dossiers');
     await until(() => state.slideshow);
-    const seen = new Set();
-    for (let i = 0; i < 40 && seen.size < 6; i++) { seen.add(await page.evaluate(() => (state.screen === 'viewer' ? viewerPhoto().name : ''))); await page.waitForTimeout(200); }
+    const seen = new Set(), texts = {};
+    for (let i = 0; i < 40 && seen.size < 6; i++) {
+      const [name, caption] = await page.evaluate(() => [state.screen === 'viewer' ? viewerPhoto().name : '', $('caption-text').textContent + $('caption-date').textContent]);
+      seen.add(name);
+      texts[name] = caption;
+      await page.waitForTimeout(200);
+    }
     check('diaporama : avance, d’un dossier à l’autre, sans la photo disparue', [seen.has('racine.jpg'), seen.has('z.jpg'), seen.size >= 6, await text('#viewer-error')], [true, true, true, '']);
+    check('diaporama, photo sans description : nom et date', texts['z.jpg'], 'z.jpg · 02/01/2015');
     const alive = page.waitForResponse(/view=alive/, { timeout: 3000 });
     await page.evaluate(() => { state.personal.aliveAt -= 61000; });
     check('diaporama : signalé au NAS', await alive.then(() => true, () => false), true);

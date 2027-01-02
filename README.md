@@ -25,7 +25,8 @@ son application Developer Mode, qui permet d'ajouter l'icône.
   et par mois, recherche par lieu, par mot-clé, par personne ou par texte.
 - En option, en HTTPS : chacun voit son espace personnel Synology Photos avec son propre
   compte, sans que le mot de passe soit enregistré.
-- Lecture seule : les photos du NAS ne sont jamais modifiées.
+- Lecture seule au départ. En option, en HTTPS et avec un code séparé, [modification de la
+  description et des mots-clés](docs/MODIFIER-LES-PHOTOS.md), dans les dossiers que vous choisissez.
 
 ## Installer et mettre à jour
 
@@ -36,6 +37,7 @@ son application Developer Mode, qui permet d'ajouter l'icône.
 | Activer « Explorer » : Ce jour-là, années et mois, recherche | [Relier l'application à Synology Photos](docs/SYNOLOGY-PHOTOS.md) |
 | Chiffrer les échanges entre la TV et le NAS | [Ouvrir l'application en HTTPS](docs/HTTPS.md) |
 | Voir ses photos personnelles | [Espace personnel](docs/ESPACE-PERSONNEL.md) |
+| Modifier la description et les mots-clés d'une photo | [Modifier les photos](docs/MODIFIER-LES-PHOTOS.md), facultatif |
 | Garder l'icône sur la TV | [Prolonger le mode développeur](docs/INSTALLATION.md#prolonger-le-mode-développeur), toutes les 4 à 5 semaines |
 | Retrouver l'icône disparue | [Réinstaller l'icône](docs/INSTALLATION.md#licône-a-disparu--la-réinstaller) |
 | Résoudre un problème | [Dépannage](docs/INSTALLATION.md#dépannage) |
@@ -73,8 +75,16 @@ Le numéro de version de l'application est affiché en bas du dossier principal.
 | Bouton rouge ou M, pendant le diaporama | Couper ou remettre la [musique](#musique) |
 | Retour | Fermer le panneau, puis la photo |
 
-En bas à gauche s'affiche la description de la photo, ou à défaut le nom du
-fichier, suivi de la date de prise de vue si elle est connue. Le nom du fichier
+En bas à gauche s'affichent un texte et une date, choisis dans cet ordre :
+
+| | D'abord | Sinon | Sinon |
+|---|---|---|---|
+| Texte | Description écrite dans le fichier | Description de Synology Photos | Nom du fichier |
+| Date | Prise de vue écrite dans le fichier | Date de Synology Photos | Date du fichier |
+
+Synology Photos n'est interrogé que si [Explorer](docs/SYNOLOGY-PHOTOS.md) est réglé. Une
+correction faite dans Synology Photos peut mettre une heure à apparaître ici. La date affichée
+peut différer de celle du [tri](#tri), qui n'utilise pas Synology Photos. Le nom du fichier
 reste toujours en tête du panneau d'informations.
 
 Les textes affichés sur la photo s'effacent après 5 secondes ; une touche ou le
@@ -100,9 +110,9 @@ l'en-tête, et change de photo toutes les 8 secondes, avec un fondu.
   12 ou 20 secondes, puis de nouveau 5. Un message indique la durée choisie, qui
   reste mémorisée sur la TV. Si le panneau d'informations est ouvert, la flèche bas
   agit sur lui.
-- Chaque photo affiche pendant 3 secondes, en bas à gauche, sa description si elle
-  en a une et sa date de prise de vue, ou à défaut la date du fichier. Le nom du
-  fichier et le numéro de la photo restent masqués.
+- Chaque photo affiche pendant 3 secondes, en bas à gauche, son [texte et sa
+  date](#en-plein-écran). Si Synology Photos n'a pas encore répondu, le diaporama n'attend pas :
+  il affiche le nom ou la date du fichier. Le numéro de la photo reste masqué.
 
 #### À la dernière photo
 
@@ -186,7 +196,7 @@ toute l'année. Retour revient à l'écran précédent, à la même place.
   que l'application n'affiche pas.
 - Les listes de dates, de lieux, de mots-clés et de personnes sont gardées une heure : une nouveauté
   peut mettre ce temps à y apparaître. Une couverture est gardée un jour.
-- Les lieux et les mots-clés sont ceux de Synology Photos ; l'application ne les modifie
+- Les lieux et les mots-clés sont ceux de Synology Photos ; Explorer ne les modifie
   pas. Une photo sans position GPS n'est dans aucun lieu.
 - Les personnes sont celles que Synology Photos a reconnues dans l'espace partagé et
   auxquelles vous avez donné un nom. Celles qui y sont sans nom ou masquées n'apparaissent
@@ -269,11 +279,11 @@ une information absente n'a pas de ligne.
 | Réglages | Vitesse, ouverture, ISO, focale, flash déclenché | EXIF |
 | Dimensions | Largeur × hauteur après rotation, poids | Fichier |
 | Lieu | Ville, coordonnées GPS et petite carte | IPTC, EXIF |
-| Description, Auteur | Texte | IPTC ou EXIF |
-| Mots-clés | Liste | IPTC |
+| Description, Auteur | Texte | IPTC ou EXIF ; description XMP pour un PNG |
+| Mots-clés | Liste | IPTC ; XMP pour un PNG |
 
 Les données EXIF demandent l'extension PHP `exif` ; si elle est inactive, le
-panneau le signale. Les métadonnées XMP ne sont pas lues. Les descriptions que les
+panneau le signale. Les métadonnées XMP ne sont lues que dans les PNG. Les descriptions que les
 appareils inscrivent d'eux-mêmes, comme « OLYMPUS DIGITAL CAMERA », sont ignorées.
 
 #### Dans Synology Photos
@@ -286,7 +296,8 @@ la transmet, mots-clés et personnes.
 - Elle est demandée à l'ouverture du panneau et peut arriver un peu après celle du fichier.
 - Si Synology Photos ne répond pas ou n'a pas encore indexé la photo, une ligne l'indique et
   les informations du fichier restent affichées.
-- Le texte affiché sur la photo et pendant le diaporama vient toujours du fichier.
+- Sa description et sa date servent aussi de [texte affiché sur la photo](#en-plein-écran), quand
+  le fichier n'en contient pas.
 - Dans l'[espace personnel](docs/ESPACE-PERSONNEL.md), c'est la seule partie.
 
 Si la liste est trop longue pour l'écran, « ▼ Suite » s'affiche en bas : haut, bas ou la
@@ -310,6 +321,9 @@ Avec la Magic Remote, cliquez sur le mot-clé. Un diaporama en marche se met en 
 vous entrez dans les mots-clés. Depuis la liste ouverte, Retour ramène à la photo de départ,
 panneau ouvert.
 
+Si la modification est activée, les mêmes touches choisissent aussi la description et les lignes
+qui la modifient : voyez [Modifier une photo](docs/MODIFIER-LES-PHOTOS.md#modifier-une-photo).
+
 ### Carte
 
 Quand une photo contient des coordonnées GPS, le panneau d'informations affiche
@@ -332,7 +346,8 @@ le fichier n'indique pas d'orientation s'affiche telle quelle.
 | Format | Affichage | Informations |
 |---|---|---|
 | JPEG | Direct | Toutes |
-| PNG, WebP, GIF | Direct | Dimensions et poids |
+| PNG | Direct | Dimensions, poids, description et mots-clés |
+| WebP, GIF | Direct | Dimensions et poids |
 | HEIC | Aperçu créé par Synology Photos | EXIF et poids |
 | RAW, TIFF, AVIF, BMP | Aperçu créé par Synology Photos | Poids, et dimensions si PHP sait les lire |
 
@@ -373,6 +388,9 @@ Ils sont dans `config.php`, sur le NAS, à partir du modèle
 | `music` | Musique du diaporama ; `false` pour la désactiver, ou adresse directe d'un flux MP3 ou AAC en `https://`, ou en `http://` si l'application est elle-même en HTTP | `true` : Code Radio |
 | `synology_account` | Chemin du fichier du compte Synology Photos, qui active [Explorer](docs/SYNOLOGY-PHOTOS.md) | Absent : pas d'Explorer |
 | `personal_space` | Bouton [Espace personnel](docs/ESPACE-PERSONNEL.md) ; `false` pour le masquer et refuser les connexions | `true` |
+| `edit_folders` | Dossiers où les textes des photos sont [modifiables depuis la TV](docs/MODIFIER-LES-PHOTOS.md) | Aucun : rien n'est modifiable |
+| `edit_hash` | Empreinte du code de modification (6 à 10 chiffres), différent du code PIN | Aucune : rien n'est modifiable |
+| `personal_edit` | `true` pour que chacun puisse [modifier ses propres photos](docs/ESPACE-PERSONNEL.md#modifier-ses-propres-photos), sans copie des originaux | `false` |
 | `synology_port`, `synology_https_port` | Ports HTTP et HTTPS de DSM, s'ils ont été changés | 5000, 5001 |
 
 La TV reçoit l'adresse indiquée dans `music` : n'y mettez ni mot de passe ni clé
@@ -415,10 +433,17 @@ l'accès à l'un d'eux.
   texte. Seule la [mise à jour en un clic](docs/MISE-A-JOUR-NAS.md), si vous l'avez
   mise en place, contacte encore GitHub quand vous la lancez.
 - **Explorer** se connecte à Synology Photos à l'intérieur du NAS, sans Internet ni
-  port à ouvrir, avec un compte réservé qui peut seulement consulter les photos. Son
+  port à ouvrir, avec un compte réservé. Sans réglage de votre part, l'application ne fait que lire, mais ce
+  compte a l'Accès complet à l'espace partagé de Synology Photos : avec son mot de passe, on
+  peut y modifier et supprimer des photos ([détail](docs/SYNOLOGY-PHOTOS.md#ce-quil-faut-savoir-sur-la-sécurité)). Ce
   mot de passe est **en clair** dans un fichier, à garder dans un dossier partagé
   privé. Un compte administrateur est refusé quand DSM permet de le reconnaître. Le
   mot de passe n'est ni transmis à la TV, ni écrit dans le cache.
+- **Modification des photos.** Elle est désactivée au départ. Une fois réglée, elle demande HTTPS
+  et un code séparé, et se limite aux dossiers choisis. Le NAS garde une copie de l'original
+  pendant 30 jours et un journal des textes changés. [Sauvegardez vos photos avant de
+  l'activer](docs/MODIFIER-LES-PHOTOS.md). Dans l'espace personnel, le réglage est séparé et
+  aucune copie n'est gardée.
 - **Texte recherché.** L'application ne l'enregistre pas et ne le met pas dans l'adresse
   de la page, pour qu'il ne figure pas dans les journaux du serveur web. Il est transmis
   à Synology Photos, à l'intérieur du NAS.
@@ -456,9 +481,10 @@ TV LG webOS
   ├─ webradio, sur Internet : musique du diaporama, lue directement par la TV
   └─ lanceur (webos/) : icône du menu, ouvre l'adresse du NAS
        └─ Web Station, PHP 8.2 : interface (web/) et API (server/api.php)
-            ├─ dossier photo, en lecture seule
+            ├─ dossier photo, en lecture seule (seul Synology Photos y écrit)
             ├─ Synology Photos, sur 127.0.0.1 : Explorer (server/synology.php), facultatif,
-            │          et espace personnel (server/personal.php), en HTTPS seulement
+            │          espace personnel (server/personal.php) et modification des textes
+            │          (server/edit.php), en HTTPS seulement
             └─ cache/ : miniatures, aperçus, dates du tri, fonds de carte, essais de PIN,
                        session et résultats de Synology Photos, session personnelle chiffrée
 ```
@@ -537,12 +563,15 @@ python3 tests/test-personnel.py # espace personnel ; --tv : écran
 python3 tests/test-connexion.py # code PIN et adresses acceptées
 python3 tests/test-ecran.py     # écran : code PIN, fin du diaporama, infos, mots-clés
 python3 tests/test-infos.py     # infos de Synology Photos
+python3 tests/test-textes.py    # description et date complétées avec Synology Photos
+python3 tests/test-modification.py # modification des textes ; --tv : écran
+python3 tests/test-modification-perso.py # idem dans l'espace personnel ; --tv : écran
 bash tests/test-mise-a-jour.sh  # script de mise à jour du NAS
 ```
 
-Les sept premiers demandent PHP avec `gd`, `exif` et `curl`, Python et Pillow ;
-`test-personnel.py` et `test-connexion.py` demandent aussi gcc, `test-ecran.py` et l'option `--tv`, Node et Playwright, plus
-openssl pour `test-personnel.py`. Le dernier demande PHP, git, curl, openssl, Python et un serveur OpenSSH,
+Tous sauf le dernier demandent PHP avec `gd`, `exif`, `curl` et `xml`, Python et Pillow ;
+`test-personnel.py`, `test-connexion.py` et ceux de la modification demandent aussi gcc, `test-ecran.py` et l'option `--tv`, Node et Playwright, plus
+openssl pour l'espace personnel et la modification. Le dernier demande PHP, git, curl, openssl, Python et un serveur OpenSSH,
 et se lance sans être root.
 
 Pour proposer une correction, lisez [CONTRIBUTING.md](CONTRIBUTING.md).

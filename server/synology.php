@@ -5,13 +5,13 @@
  * Chargé par api.php après le code PIN ; ouvert directement, ce fichier ne fait rien.
  *
  * L'API de Synology Photos n'est pas documentée par Synology. Elle n'est appelée que sur
- * ce NAS (127.0.0.1), avec un compte en consultation seule, et seulement pour lire.
+ * ce NAS (127.0.0.1). Tout est en lecture, sauf SynologyPhotos::write(), réservée à edit.php.
  */
 declare(strict_types=1);
 
 const SYNOLOGY_SEARCH = 'SYNO.FotoTeam.Search.Search';
 const SYNOLOGY_PEOPLE = 'SYNO.FotoTeam.Browse.Person';
-// Seules fonctions appelables. Aucune n'écrit dans Synology Photos.
+// Seules fonctions appelables par read(). Aucune n'écrit dans Synology Photos.
 const SYNOLOGY_READ_ONLY = [
     'SYNO.API.Info' => ['query'],
     'SYNO.API.Auth' => ['login', 'logout'],
@@ -24,12 +24,22 @@ const SYNOLOGY_READ_ONLY = [
     SYNOLOGY_PEOPLE => ['list'],
     SYNOLOGY_SEARCH => ['list_item'],
 ];
+// Seules écritures possibles, avec leurs seuls paramètres : ni suppression, ni déplacement, ni renommage.
+const SYNOLOGY_WRITE = [
+    'description' => ['SYNO.FotoTeam.Browse.Item', 'set', 2, ['id', 'description']],
+    'create_tag' => ['SYNO.FotoTeam.Browse.GeneralTag', 'create', 1, ['name']],
+    'add_tag' => ['SYNO.FotoTeam.Browse.Item', 'add_tag', 1, ['id', 'tag']],
+    'remove_tag' => ['SYNO.FotoTeam.Browse.Item', 'remove_tag', 1, ['id', 'tag']],
+];
 // Durée totale d'une demande de la TV, reconnexion comprise (secondes).
 const SYNOLOGY_SECONDS = 10.0;
 // Informations d'une photo : réponse courte, ou rien. Un dépassement ne met pas « Explorer » en pause.
 const SYNOLOGY_INFO_SECONDS = 4.0;
 const SYNOLOGY_NO_RATING_AGE = 86400;
 const SYNOLOGY_INFO = ['description', 'tag', 'exif', 'resolution', 'gps', 'address', 'rating', 'person'];
+// Textes et dates d'un dossier : une photo absente de la liste la fait relire après ce délai ; un échec n'est pas réessayé avant le second.
+const SYNOLOGY_CAPTIONS_RECHECK = 600;
+const SYNOLOGY_CAPTIONS_PAUSE = 60;
 // Garde-fou : éléments d'un dossier lus au plus pour y retrouver une photo.
 const SYNOLOGY_FIND_MAX = 5000;
 // Au-delà, une recherche longue rend la main : la TV la poursuit avec une nouvelle demande.
@@ -225,6 +235,13 @@ final class SynologyPhotos
         $this->seconds = SYNOLOGY_INFO_SECONDS;
     }
 
+    /** Étape d'une modification : son propre délai, et jamais de pause d'« Explorer ». */
+    public function step(float $seconds): void
+    {
+        $this->seconds = min($seconds, SYNOLOGY_SECONDS - 1);
+        $this->start = microtime(true);
+    }
+
     /** Le temps de la recherche ne compte pas dans celui des photos à préparer. */
     public function startPhotos(): void
     {
@@ -247,6 +264,11 @@ final class SynologyPhotos
         }
     }
 
+    public function forget(string $key): void
+    {
+        @unlink($this->cache->path($key . '|' . $this->stamp));
+    }
+
     public function keep(string $key, array $data): void
     {
         $this->cache->write($key . '|' . $this->stamp, $data);
@@ -255,19 +277,10 @@ final class SynologyPhotos
     /** Lecture dans Synology Photos ; une seule reconnexion par demande de la TV. */
     public function read(string $api, string $method, array $params, int $version = 2): array
     {
-        $this->checkPause();
-        if (($this->session['sid'] ?? '') === '') {
-            $this->connect('');
-        }
-        $encoded = array_map(static fn($value): string => json_encode($value, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), $params);
-        $answer = $this->call($api, $method, $encoded, $version);
-        if (in_array($answer['code'], [106, 107, 119], true) && !$this->renewed) {
-            $this->connect($this->session['sid']);
-            $answer = $this->call($api, $method, $encoded, $version);
-        }
+        $answer = $this->ask($api, $method, $params, $version, false);
         if ($answer['code'] !== 0 && $api === SYNOLOGY_PEOPLE) {
             // Les autres écrans d'« Explorer » n'en dépendent pas.
-            throw new SynologyError('people_denied', "Synology Photos ne donne pas les personnes à ce compte (code {$answer['code']}) : vérifiez ses droits et la reconnaissance des visages.");
+            throw new SynologyError('people_denied', "Synology Photos ne donne pas les personnes à ce compte (code {$answer['code']}) : il lui faut « Accès complet » dans Synology Photos, et la reconnaissance des visages.");
         }
         return match ($answer['code']) {
             0 => $answer['data'],
@@ -276,6 +289,33 @@ final class SynologyPhotos
             106, 107, 119 => $this->fail('session_lost', 'Synology Photos ferme la session aussitôt. Réessayez dans une minute.', SYNOLOGY_PAUSE_DOWN),
             default => throw new SynologyError('unexpected', "Réponse inattendue de Synology Photos (code {$answer['code']}), peut-être après une mise à jour."),
         };
+    }
+
+    /**
+     * Seul endroit qui écrit dans Synology Photos. Rend le code et la réponse : une réussite annoncée ne prouve rien,
+     * il faut relire. Une exception « slow », « down » ou « unreadable » ne dit pas non plus si l'écriture a eu lieu.
+     * @return array{code: int, data: array}
+     */
+    public function write(string $what, array $params): array
+    {
+        [$api, $method, $version] = allowedWrite(SYNOLOGY_WRITE, $what, $params);
+        return $this->ask($api, $method, $params, $version, true);
+    }
+
+    /** Une session refusée n'a rien fait : dans ce seul cas, la même demande repart une fois. */
+    private function ask(string $api, string $method, array $params, int $version, bool $write): array
+    {
+        $this->checkPause();
+        if (($this->session['sid'] ?? '') === '') {
+            $this->connect('');
+        }
+        $encoded = array_map(static fn($value): string => json_encode($value, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | ($write ? JSON_THROW_ON_ERROR : 0)), $params);
+        $answer = $this->call($api, $method, $encoded, $version, $write);
+        if (in_array($answer['code'], [106, 107, 119], true) && !$this->renewed) {
+            $this->connect($this->session['sid']);
+            $answer = $this->call($api, $method, $encoded, $version, $write);
+        }
+        return $answer;
     }
 
     /* ---- Session ---- */
@@ -392,7 +432,7 @@ final class SynologyPhotos
         $me = $this->call('SYNO.Foto.UserInfo', 'me', [], 1);
         if (($me['data']['is_admin'] ?? false) === true) {
             $this->call('SYNO.API.Auth', 'logout', $encode($name), 6);
-            $this->fail('login_admin', 'Ce compte est administrateur du NAS : utilisez un compte en consultation seule.', null);
+            $this->fail('login_admin', 'Ce compte est administrateur du NAS : choisissez un compte sans ce droit.', null);
         }
         $this->saveSession(['sid' => $sid, 'base' => $this->session['base']]);
     }
@@ -400,9 +440,11 @@ final class SynologyPhotos
     /* ---- Appels ---- */
 
     /** @return array{code: int, data: array} code 0 : réussite */
-    private function call(string $api, string $method, #[SensitiveParameter] array $params, int $version): array
+    private function call(string $api, string $method, #[SensitiveParameter] array $params, int $version, bool $write = false): array
     {
-        if (!in_array($method, SYNOLOGY_READ_ONLY[$api] ?? [], true)) {
+        $allowed = $write ? in_array([$api, $method, $version], array_map(static fn(array $one): array => array_slice($one, 0, 3), SYNOLOGY_WRITE), true)
+            : in_array($method, SYNOLOGY_READ_ONLY[$api] ?? [], true);
+        if (!$allowed) {
             throw new LogicException('fonction non autorisée');
         }
         $body = http_build_query(['api' => $api, 'method' => $method, 'version' => $version] + $params);
@@ -413,12 +455,12 @@ final class SynologyPhotos
         $base = ($this->session['base'] ?? '') ?: 'http://127.0.0.1:' . $this->port('synology_port', 5000);
         $search = $api === SYNOLOGY_SEARCH;
         $time = $search ? $this->total(...) : $this->elapsed(...);
-        [$status, $text] = $this->post($base, $body, $this->seconds - $time());
+        [$status, $text] = $this->post($base, $body, $this->seconds - $time(), $write);
         // DSM peut renvoyer vers HTTPS : seule cette adresse fixe est essayée, la redirection n'est pas suivie.
         if ($base !== $secure && ($status === 0 || ($status >= 300 && $status < 400)) && $api === 'SYNO.API.Info'
             && $time() < $this->seconds - 0.05) {
             $base = $secure;
-            [$status, $text] = $this->post($base, $body, $this->seconds - $time());
+            [$status, $text] = $this->post($base, $body, $this->seconds - $time(), $write);
         }
         if ($status === 0 && $this->timedOut && $search) {
             // Recherche longue, et non panne : ne pas mettre le reste d'« Explorer » en pause.
@@ -448,7 +490,7 @@ final class SynologyPhotos
         return new SynologyError('search_slow', 'Recherche trop longue : arrêtée après 10 secondes. Réessayez, ou tapez un texte plus précis.');
     }
 
-    private function post(string $base, #[SensitiveParameter] string $body, float $left): array
+    private function post(string $base, #[SensitiveParameter] string $body, float $left, bool $write): array
     {
         if ($left < 0.05) {
             // Rien n'est envoyé : ce n'est pas une panne de Synology Photos, donc pas de pause.
@@ -466,6 +508,8 @@ final class SynologyPhotos
             CURLOPT_HTTPHEADER => $headers,
             CURLOPT_RETURNTRANSFER => true,
             CURLOPT_FOLLOWLOCATION => false,
+            // Sur une connexion réutilisée puis coupée, curl renvoie de lui-même la demande : jamais pour une écriture.
+            CURLOPT_FRESH_CONNECT => $write,
             CURLOPT_PROXY => '',
             CURLOPT_CONNECTTIMEOUT_MS => 2000,
             CURLOPT_TIMEOUT_MS => (int)($left * 1000),
@@ -655,7 +699,102 @@ final class SynologyPhotos
         return $item !== null && ($item['filename'] ?? null) === $name ? $item : null;
     }
 
-    private function item(int $id): ?array
+    /**
+     * Description et heure d'une photo, ou null si Synology Photos ne la connaît pas ; « pending » si son dossier,
+     * trop long à lire, demande une suite. Le dossier est lu en une fois et gardé : un diaporama ne fait pas
+     * une recherche par photo.
+     * @return array{string, int}|null|'pending'
+     */
+    public function caption(string $file): array|string|null
+    {
+        $dir = '/' . relativePath($this->photosReal, dirname($file));
+        $key = 'captions|' . $dir;
+        $name = self::captionKey(basename($file));
+        if (is_array($answer = $this->knownCaption($key, $name)) || $answer === 'unknown') {
+            return $answer === 'unknown' ? null : $answer;
+        }
+        // La photo affichée et la suivante arrivent ensemble : une seule lecture du dossier. Peu de verrous, car ils restent sur le disque.
+        $lock = @fopen($this->cache->path('textes' . md5($dir)[0], '.lock'), 'c');
+        while ($lock !== false && !flock($lock, LOCK_EX | LOCK_NB)) {
+            if ($this->elapsed() > $this->seconds - 0.5) {
+                return 'pending';
+            }
+            usleep(50000);
+        }
+        try {
+            $answer = $this->knownCaption($key, $name);
+            if ($answer === null) {
+                $this->readCaptions($dir, $key);
+                $answer = $this->knownCaption($key, $name) ?? 'pending';
+            }
+            return $answer === 'unknown' ? null : $answer;
+        } finally {
+            if ($lock !== false) {
+                fclose($lock);
+            }
+        }
+    }
+
+    /** Texte et heure gardés, « unknown » si tout le dossier a été lu sans trouver la photo, ou null s'il faut lire. */
+    private function knownCaption(string $key, string $name): array|string|null
+    {
+        $known = $this->cached($key);
+        if (isset($known['files'][$name])) {
+            return $known['files'][$name];
+        }
+        $whole = $known !== null && $known['next'] === null;
+        // Au-delà du garde-fou, relire le début du dossier ne donnerait rien de plus.
+        return $whole && ($known['limit'] || $this->cached($key, SYNOLOGY_CAPTIONS_RECHECK) !== null) ? 'unknown' : null;
+    }
+
+    /** Lit le dossier à partir de la dernière position gardée, et garde les pages reçues même si le temps manque. */
+    private function readCaptions(string $dir, string $key): void
+    {
+        if ($this->cached('captions_failed', SYNOLOGY_CAPTIONS_PAUSE) !== null) {
+            throw self::slow();
+        }
+        $known = $this->cached($key);
+        ['next' => $offset, 'files' => $files] = ($known['next'] ?? null) !== null ? $known : ['next' => 0, 'files' => []];
+        $begin = $offset;
+        $next = null;
+        try {
+            $folder = $this->folderId($dir);
+            while ($folder !== null && $offset < SYNOLOGY_FIND_MAX) {
+                $next = $offset;
+                $list = $this->read('SYNO.FotoTeam.Browse.Item', 'list', ['folder_id' => $folder, 'offset' => $offset, 'limit' => SYNOLOGY_PAGE,
+                    'sort_by' => 'filename', 'sort_direction' => 'asc', 'additional' => ['description']], 1)['list'] ?? null;
+                if (!is_array($list)) {
+                    throw new SynologyError('unexpected', 'Réponse inattendue de Synology Photos.');
+                }
+                foreach ($list as $one) {
+                    if (is_array($one) && ($one['folder_id'] ?? null) === $folder && is_string($one['filename'] ?? null)) {
+                        $text = $one['additional']['description'] ?? '';
+                        $files[self::captionKey($one['filename'])] = [is_string($text) ? descriptionText(['ImageDescription' => $text], [], pathinfo($one['filename'], PATHINFO_FILENAME)) : '',
+                            is_int($one['time'] ?? null) ? $one['time'] : 0];
+                    }
+                }
+                $offset += SYNOLOGY_PAGE;
+                $next = null;
+                if (count($list) < SYNOLOGY_PAGE) {
+                    break;
+                }
+            }
+        } catch (SynologyError $error) {
+            if ($error->reason !== 'slow' || $offset === $begin) {
+                $this->keep('captions_failed', []); // les autres photos n'attendent pas à leur tour
+                throw $error;
+            }
+        }
+        $this->keep($key, ['next' => $next, 'limit' => $offset >= SYNOLOGY_FIND_MAX, 'files' => $files]);
+    }
+
+    /** Un nom fait de chiffres deviendrait un nombre, et un nom mal encodé serait perdu, dans le fichier gardé. */
+    private static function captionKey(string $name): string
+    {
+        return 'n' . md5($name);
+    }
+
+    public function item(int $id): ?array
     {
         $ask = fn(array $fields): array => $this->read('SYNO.FotoTeam.Browse.Item', 'get', ['id' => [$id], 'additional' => $fields]);
         $sure = array_values(array_diff(SYNOLOGY_INFO, ['rating']));
@@ -750,6 +889,36 @@ final class SynologyPhotos
         return is_string($name) ? $name : null;
     }
 
+    /**
+     * Le compte peut-il modifier les photos de ce dossier ? Sans ce droit, Synology Photos répond « réussi » sans rien
+     * écrire : c'est donc à vérifier avant. Jamais gardé. Tout ce qui n'est pas un oui clair vaut non.
+     * @param int|string $folder numéro, ou chemin
+     */
+    public function manages(int|string $folder, string $dir): bool
+    {
+        try {
+            $found = $this->read('SYNO.FotoTeam.Browse.Folder', 'get', [is_int($folder) ? 'id' : 'name' => $folder, 'additional' => ['access_permission']])['folder'] ?? null;
+        } catch (SynologyError $error) {
+            if ($error->reason === 'unexpected') {
+                return false;
+            }
+            throw $error;
+        }
+        return is_array($found) && ($found['name'] ?? null) === $dir && ($found['additional']['access_permission']['manage'] ?? null) === true;
+    }
+
+    /** Texte changé depuis la TV : montré aussitôt sous la photo, sans relire tout le dossier. */
+    public function updateCaption(string $file, string $text): void
+    {
+        $key = 'captions|/' . relativePath($this->photosReal, dirname($file));
+        $name = self::captionKey(basename($file));
+        $known = $this->cached($key);
+        if (isset($known['files'][$name])) {
+            $known['files'][$name][0] = descriptionText(['ImageDescription' => $text], [], pathinfo($file, PATHINFO_FILENAME));
+            $this->keep($key, $known);
+        }
+    }
+
     public function keepFolders(): void
     {
         if ($this->foldersChanged) {
@@ -762,7 +931,7 @@ final class SynologyPhotos
 /* ---------------- Demandes de la TV ---------------- */
 
 /** Vues « Explorer ». La TV choisit une vue et des nombres vérifiés, jamais une fonction de Synology Photos. */
-function handleExplore(array $config, string $photosReal, string $cacheDir, string $secret): void
+function handleExplore(array $config, string $photosReal, string $cacheDir, string $secret, string $pinHash): void
 {
     $photos = null;
     try {
@@ -779,7 +948,8 @@ function handleExplore(array $config, string $photosReal, string $cacheDir, stri
             'places' => ['places' => exploreGroups($photos, 'place')],
             'tags' => ['tags' => exploreGroups($photos, 'tag')],
             'people' => ['people' => exploreGroups($photos, 'person')],
-            'info' => exploreInfo($photos, $photosReal),
+            'info' => exploreInfo($photos, $photosReal, ($_GET['edit'] ?? '') === '1' && loadEdit() ? new EditSettings($config, $photosReal, $cacheDir, $pinHash) : null),
+            'caption' => exploreCaption($photos, $photosReal),
             'search' => exploreSearch($photos),
             'search_check' => exploreSearchCheck($photos),
             default => null,
@@ -950,7 +1120,7 @@ function exploreGroupCover(SynologyPhotos $photos, array $group): array
 /* ---- Informations d'une photo ---- */
 
 /** Ce que Synology Photos sait d'une photo, et numéro des mots-clés qui ont une liste de photos. Rien n'est gardé sur le NAS. */
-function exploreInfo(SynologyPhotos $photos, string $photosReal): array
+function exploreInfo(SynologyPhotos $photos, string $photosReal, ?EditSettings $edit): array
 {
     $file = resolveInside($photosReal, is_string($_GET['path'] ?? null) ? $_GET['path'] : '');
     $extension = $file === null ? '' : strtolower(pathinfo($file, PATHINFO_EXTENSION));
@@ -972,7 +1142,24 @@ function exploreInfo(SynologyPhotos $photos, string $photosReal): array
             $links[$group['name']] ??= ['id' => $group['id'], 'name' => $group['name']];
         }
     }
-    return ['known' => $item !== null, 'details' => $rows, 'links' => array_values($links)];
+    return ['known' => $item !== null, 'details' => $rows, 'links' => array_values($links)]
+        + ($edit === null ? [] : editInfo($photos, $edit, $file, $item));
+}
+
+/** Texte et date affichés sur la photo quand le fichier n'en contient pas. */
+function exploreCaption(SynologyPhotos $photos, string $photosReal): array
+{
+    $file = resolveInside($photosReal, is_string($_GET['path'] ?? null) ? $_GET['path'] : '');
+    if ($file === null || !is_file($file) || !in_array(strtolower(pathinfo($file, PATHINFO_EXTENSION)), KNOWN_IMAGE_EXT, true)) {
+        jsonOut(['error' => 'not_found', 'message' => 'Photo introuvable.'], 404);
+    }
+    $photos->beQuick();
+    $caption = $photos->caption($file);
+    if ($caption === 'pending') {
+        return ['pending' => true]; // la TV redemande, et la lecture du dossier continue
+    }
+    [$text, $time] = $caption ?? ['', 0];
+    return ['description' => $text, 'taken' => $time === 0 ? null : gmdate('Y-m-d', $time)];
 }
 
 /**
@@ -992,6 +1179,31 @@ function knownTags(SynologyPhotos $photos, array $tags, bool $needed): array
         $photos->keep('tags_failed', []); // les infos de la photo restent, sans ces liens
         return $known ?? [];
     }
+}
+
+/**
+ * Écriture d'une liste fermée, avec exactement ses champs et pour une seule photo.
+ * @return array{string, string, int} API, fonction et version
+ */
+function allowedWrite(array $list, string $what, array $params): array
+{
+    [$api, $method, $version, $names] = $list[$what] ?? throw new LogicException('écriture non autorisée');
+    $number = static fn(mixed $value): bool => is_int($value) && $value > 0 && $value < SYNOLOGY_NO_ID;
+    foreach ($names as $name) {
+        $value = $params[$name] ?? null;
+        $valid = match ($name) {
+            'id' => is_array($value) && array_is_list($value) && count($value) === 1 && $number($value[0]),
+            'tag' => is_array($value) && array_is_list($value) && $value !== [] && $value === array_filter($value, $number),
+            default => is_string($value),
+        };
+        if (!$valid) {
+            throw new LogicException('écriture mal formée');
+        }
+    }
+    if (count($params) !== count($names)) {
+        throw new LogicException('écriture mal formée');
+    }
+    return [$api, $method, $version];
 }
 
 /** @return list<array{id: int, name: string}> */

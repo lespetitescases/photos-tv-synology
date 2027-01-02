@@ -8,7 +8,7 @@ declare(strict_types=1);
 
 // Seul endroit où changer la version (avec « ?v= » dans web/index.html, pour que la
 // TV recharge l'interface). tools/mettre-a-jour-nas.sh la lit ici sous cette forme.
-const APP = ['app' => 'photos-webos-synology', 'version' => '1.0.1'];
+const APP = ['app' => 'photos-webos-synology', 'version' => '1.1.0'];
 const SUPPORTED_EXT = ['jpg', 'jpeg', 'png', 'webp', 'gif'];
 const KNOWN_IMAGE_EXT = ['jpg', 'jpeg', 'png', 'webp', 'gif', 'heic', 'heif', 'tif', 'tiff', 'bmp', 'avif', 'dng', 'cr2', 'cr3', 'nef', 'arw', 'orf', 'rw2'];
 const COOKIE_NAME = 'photos_tv';
@@ -86,6 +86,9 @@ switch ($action) {
 
     case 'logout':
         sendAuthCookie('', 1);
+        if (isset($_COOKIE['__Host-photos_edit']) && loadEdit()) {
+            sendEditCookie('', 1);
+        }
         if (isset($_COOKIE['__Host-photos_perso']) && loadPersonal()) {
             try {
                 quitPersonal($config, new PersonalStore($cacheDir));
@@ -128,8 +131,15 @@ switch ($action) {
         if (!is_file(__DIR__ . '/synology.php')) {
             jsonOut(['error' => 'file_missing', 'message' => 'Le fichier synology.php manque à côté de api.php : copiez-le sur le NAS.'], 500);
         }
-        require __DIR__ . '/synology.php';
-        handleExplore($config, $photosReal, $cacheDir, $secret);
+        require_once __DIR__ . '/synology.php';
+        handleExplore($config, $photosReal, $cacheDir, $secret, $pinHash);
+        break;
+
+    case 'edit': // ses propres contrôles
+        if (!loadEdit()) {
+            jsonOut(['error' => 'file_missing', 'message' => 'Le fichier edit.php manque à côté de api.php : copiez-le sur le NAS.'], 500);
+        }
+        handleEdit($config, $authenticated, $photosReal, $cacheDir, $secret, $pinHash);
         break;
 
     case 'personal': // ses propres contrôles, HTTPS d'abord
@@ -164,6 +174,12 @@ function personalEnabled(array $config): bool
 function loadPersonal(): bool
 {
     return is_file(__DIR__ . '/personal.php') && (bool)require_once __DIR__ . '/personal.php';
+}
+
+function loadEdit(): bool
+{
+    return is_file(__DIR__ . '/edit.php') && is_file(__DIR__ . '/synology.php')
+        && (require_once __DIR__ . '/synology.php') && (require_once __DIR__ . '/edit.php');
 }
 
 function jsonOut(array $data, int $status = 200): void
@@ -279,11 +295,26 @@ function handleLogin(string $pinHash, bool $pinConfigured, string $cacheDir, str
             : 'Le code PIN doit avoir 6 à 10 chiffres.'], 400);
     }
 
+    [$ok, $wait] = countedCheck($cacheDir . '/login_attempts.php', static fn(): bool => password_verify($pin, $pinHash));
+    if ($ok) {
+        issueAuthCookie($secret, $sessionDays);
+        jsonOut(['ok' => true]);
+    }
+    usleep(400000); // ralentit les essais en force brute
+    jsonOut(['error' => 'bad_pin', 'message' => 'Code PIN incorrect.' . ($wait > 0 ? ' Réessayez dans ' . waitText($wait) . '.' : '')], 401);
+}
+
+/**
+ * Code à vérifier avec une limite d'essais, commune à tous les appareils. S'arrête là si l'attente n'est pas finie.
+ * @return array{bool, int} code juste, et attente imposée (secondes)
+ */
+function countedCheck(string $file, callable $right): array
+{
     // Un seul compteur, car un attaquant peut changer d'adresse. Le verrou est gardé pendant toute la
     // vérification : des essais simultanés ne peuvent pas contourner la limite.
     // Fichier .php commençant par exit : illisible par HTTP, même sous Nginx.
     $guard = "<?php exit; ?>\n";
-    $handle = @fopen($cacheDir . '/login_attempts.php', 'c+');
+    $handle = @fopen($file, 'c+');
     if ($handle === false || !flock($handle, LOCK_EX)) {
         jsonOut(['error' => 'cache_not_writable', 'message' => 'Dossier cache non inscriptible : donnez au groupe http les droits d’écriture (voir le guide d’installation).'], 500);
     }
@@ -298,7 +329,7 @@ function handleLogin(string $pinHash, bool $pinConfigured, string $cacheDir, str
 
     $state = null;
     $wait = 0;
-    $ok = password_verify($pin, $pinHash);
+    $ok = $right();
     if (!$ok) {
         $recent = abs($now - $number('last')) < PIN_FORGET;
         $count = ($recent ? $number('count') : 0) + 1;
@@ -317,13 +348,7 @@ function handleLogin(string $pinHash, bool $pinConfigured, string $cacheDir, str
     if ($written === false || $written === 0) {
         jsonOut(['error' => 'cache_not_writable', 'message' => 'Écriture impossible dans le dossier cache : espace libre du NAS ?'], 500);
     }
-
-    if ($ok) {
-        issueAuthCookie($secret, $sessionDays);
-        jsonOut(['ok' => true]);
-    }
-    usleep(400000); // ralentit les essais en force brute
-    jsonOut(['error' => 'bad_pin', 'message' => 'Code PIN incorrect.' . ($wait > 0 ? ' Réessayez dans ' . waitText($wait) . '.' : '')], 401);
+    return [$ok, $wait];
 }
 
 /** Fichiers cachés, dossiers système Synology (@eaDir…) et corbeille (#recycle). */
@@ -460,8 +485,8 @@ function photoItem(array $entry): array
         'path' => $entry['path'],
         'supported' => $entry['supported'],
         'format' => strtolower(pathinfo($entry['full'], PATHINFO_EXTENSION)),
-        'version' => (int)@filemtime($entry['full']), // change l'adresse de l'image si le fichier change
-    ];
+        'version' => $version = (int)@filemtime($entry['full']), // change l'adresse de l'image si le fichier change
+    ] + (($date = keptTime($entry['full'], $version)) === $version ? [] : ['date' => $date]);
 }
 
 /**
@@ -658,7 +683,7 @@ function addDates(string $baseReal, string $dir, array &$folders, array &$photos
             $full = $entry['full'];
             $mtime = (int)filemtime($full);
             $stamp = $mtime . '|' . ($isPhotos ? filesize($full) : 'd') . '|' . $reader;
-            $entry['date'] = date('Y-m-d H:i:s', $mtime);
+            $entry['date'] = date('Y-m-d H:i:s', $isPhotos ? keptTime($full, $mtime) : $mtime);
             $cached = $known[$entry['path']] ?? null;
             if (is_array($cached) && $cached[0] === $stamp) {
                 $date = $cached[1];
@@ -710,7 +735,19 @@ function folderDate(string $baseReal, string $dir): ?string
     if ($file !== null && !is_readable($file)) {
         return '';
     }
-    return $file === null ? null : photoDate($file) ?? date('Y-m-d H:i:s', (int)filemtime($file));
+    return $file === null ? null : photoDate($file) ?? date('Y-m-d H:i:s', keptTime($file, (int)filemtime($file)));
+}
+
+/**
+ * Date d'un fichier, sans compter une modification faite depuis la TV (edit.php) : une photo sans date de prise de vue
+ * garde sa place et sa date. Si le fichier a changé autrement depuis, sa date actuelle est la bonne.
+ */
+function keptTime(string $file, int $time): int
+{
+    static $kept = null;
+    $kept ??= json_decode(substr((string)@file_get_contents($GLOBALS['cacheDir'] . '/edit-dates.php'), strlen("<?php exit; ?>\n")), true) ?: [];
+    $known = $kept['f' . md5($file)] ?? null;
+    return is_array($known) && ($known[1] ?? null) === $time && is_int($known[0] ?? null) ? $known[0] : $time;
 }
 
 /** Date complète (« IMG_20240714_183205 ») ou, au début d'un nom de dossier, année ou mois. */
@@ -848,6 +885,9 @@ function handleInfo(string $baseReal, array $map): void
     $weight = $bytes >= 1e6 ? frenchNumber($bytes / 1e6) . ' Mo' : max(1, (int)round($bytes / 1e3)) . ' ko';
 
     $description = descriptionText($exif, $iptc, pathinfo($file, PATHINFO_FILENAME));
+    if (strtolower(pathinfo($file, PATHINFO_EXTENSION)) === 'png') {
+        [$description, $tags] = pngTexts($file);
+    }
 
     $rows = [
         'Prise de vue' => $takenText,
@@ -1115,7 +1155,7 @@ function gpsDegrees($parts): ?float
 }
 
 /** Légende IPTC ou EXIF, hors textes que les appareils et logiciels inscrivent partout. */
-function descriptionText(array $exif, array $iptc, string $fileName): string
+function descriptionText(array $exif, array $iptc, string $fileName, bool $whole = false): string
 {
     $candidates = [
         $iptc['2#120'][0] ?? '', $exif['ImageDescription'] ?? '', $exif['COMPUTED']['UserComment'] ?? '',
@@ -1127,10 +1167,51 @@ function descriptionText(array $exif, array $iptc, string $fileName): string
         $text = metaText($candidate);
         if (preg_match('/\p{L}/u', $text) && !preg_match($automatic, $text)
             && strcasecmp(pathinfo($text, PATHINFO_FILENAME), $fileName) !== 0) {
-            return $text;
+            return $whole ? wholeText($candidate) : $text;
         }
     }
     return '';
+}
+
+/** Texte complet pour le modifier : retours à la ligne gardés. */
+function wholeText(mixed $text): string
+{
+    return trim(str_replace(["\r\n", "\r"], "\n", is_string($text) ? displayName(rtrim($text, "\0 ")) : ''));
+}
+
+/**
+ * Description d'un PNG, dans son bloc XMP ou un bloc de texte « Description », et mots-clés de son bloc XMP.
+ * Les données de l'image ne sont pas lues.
+ * @return array{string, list<string>}
+ */
+function pngTexts(string $file, bool $whole = false): array
+{
+    $handle = @fopen($file, 'rb');
+    if ($handle === false || fread($handle, 8) !== "\x89PNG\r\n\x1A\n") {
+        return ['', []];
+    }
+    $found = ['', ''];
+    $tags = [];
+    while (strlen($head = (string)fread($handle, 8)) === 8) {
+        ['size' => $size, 'type' => $type] = unpack('Nsize/a4type', $head);
+        if ($type === 'IEND' || $size > 64 * 1024 * 1024) {
+            break;
+        }
+        $text = in_array($type, ['tEXt', 'iTXt'], true) && $size > 0 && $size < 1048576 ? (string)fread($handle, $size) : null;
+        fseek($handle, $text === null ? $size + 4 : 4, SEEK_CUR);
+        [$name, $value] = explode("\0", $text ?? '', 2) + ['', ''];
+        if ($type === 'iTXt') { // compression, méthode, langue et nom traduit avant le texte
+            $value = ($value[0] ?? '') === "\0" ? (explode("\0", substr($value, 2), 3)[2] ?? '') : '';
+        }
+        if ($name === 'XML:com.adobe.xmp' && loadEdit()) {
+            ['description' => $found[0], 'tags' => $tags] = xmpTexts([$value]) ?? ['description' => '', 'tags' => []];
+        } elseif (strcasecmp($name, 'Description') === 0) {
+            $found[1] = $value;
+        }
+    }
+    fclose($handle);
+    return [descriptionText(['ImageDescription' => $found[0], 'Title' => $found[1]], [], pathinfo($file, PATHINFO_FILENAME), $whole),
+        array_values(array_unique(array_filter(array_map('metaText', $tags), static fn(string $tag): bool => $tag !== '')))];
 }
 
 /* ---------------- Carte ---------------- */

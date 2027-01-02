@@ -53,7 +53,7 @@ Le résultat est dans `dist/nas-app/`.
 **Sous Windows**, ou sans terminal : créez un dossier `nas-app` et copiez-y ces
 fichiers, tous au même niveau :
 
-- depuis `server/` : `api.php`, `synology.php`, `personal.php` et `config.example.php` ;
+- depuis `server/` : `api.php`, `synology.php`, `personal.php`, `edit.php` et `config.example.php` ;
 - depuis `web/` : `index.html`, `style.css` et `app.js` ;
 - un sous-dossier vide nommé `cache`.
 
@@ -109,6 +109,7 @@ web/photos-tv/
 ├── app.js
 ├── cache/
 ├── config.example.php
+├── edit.php
 ├── index.html
 ├── personal.php
 ├── style.css
@@ -126,7 +127,7 @@ Web Station accède aux fichiers avec le **groupe système `http`**.
 2. Dans le menu déroulant, choisissez **Groupes locaux**.
 3. Sur la ligne `http`, cochez **Lecture seule** et enregistrez. Si le groupe a
    déjà **Lecture/écriture** (Synology Photos peut en avoir besoin), n'y touchez
-   pas : l'application ne modifie jamais les photos.
+   pas : l'application n'écrit jamais elle-même dans ce dossier.
 
 Les photos envoyées par un téléphone peuvent échapper à ce réglage. Si elles
 s'affichent vides ou avec « Lecture refusée », voyez
@@ -262,7 +263,7 @@ Pare-feu**), autorisez le port `8088` pour votre réseau local seulement.
    Vous devez voir :
 
    ```json
-   {"authenticated":false,"app":"photos-webos-synology","version":"1.0.1"}
+   {"authenticated":false,"app":"photos-webos-synology","version":"1.1.0"}
    ```
 
 2. Ouvrez `http://ADRESSE-DU-NAS:8088/`, saisissez le code PIN et ouvrez un
@@ -461,12 +462,12 @@ dossier `photos-tv`** : remplacez seulement les fichiers de l'application.
 1. Par précaution, téléchargez sur votre ordinateur, depuis **File Station**, les
    fichiers actuels de `web/photos-tv/`, `config.php` compris.
 2. Téléchargez la nouvelle version du code (étape 1.1).
-3. Dans **File Station**, ouvrez `web/photos-tv/` et déposez-y ces six
+3. Dans **File Station**, ouvrez `web/photos-tv/` et déposez-y ces sept
    fichiers en acceptant de **remplacer** les anciens :
 
    | Fichier | Dossier du code téléchargé |
    |---|---|
-   | `api.php`, `synology.php`, `personal.php` | `server/` |
+   | `api.php`, `synology.php`, `personal.php`, `edit.php` | `server/` |
    | `index.html`, `app.js`, `style.css` | `web/` |
 
    Ne touchez ni à `config.php`, ni à `cache/`.
@@ -542,6 +543,10 @@ Pour libérer la place tout de suite, videz le **contenu** de `web/photos-tv/cac
 dans File Station, sans supprimer le dossier lui-même : il porte les droits du
 groupe `http`. Les miniatures et les dates du tri seront recréées, plus lentement
 la première fois.
+
+> Si vous avez [modifié des photos depuis la TV](MODIFIER-LES-PHOTOS.md), le cache contient aussi
+> les copies de leurs originaux et, après un problème, l'arrêt des modifications. Mettez ces
+> copies de côté et vérifiez vos photos avant de le vider.
 
 ### Photos HEIC d'un téléphone
 

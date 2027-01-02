@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Test de l'écran de la TV : page du code PIN, diaporama qui recommence au début, infos en deux parties et mots-clés.
+"""Test de l'écran de la TV : page du code PIN, diaporama qui recommence au début, infos en deux parties, mots-clés, texte et date affichés.
 
 Usage : python3 tests/test-ecran.py [texte]   (requiert PHP avec GD, exif et curl, Pillow, Node et Playwright)
 Données fictives, dans un dossier temporaire. L'heure de la page est simulée : les durées sont exactes, sans attendre.
@@ -30,6 +30,7 @@ def main():
         app.add('seule/unique.jpg', '2011-06-01 10:00:00')
         for i in range(12):  # plus d'une page de 10
             app.add(f'douze/{i:02}.jpg', f'2009-05-01 10:{i:02}:00')
+            os.utime(os.path.join(app.photos, f'douze/{i:02}.jpg'), (1331204400,) * 2)  # date du fichier : 8 mars 2012
         for name in ('0', '1', '2', 'sous/3'):
             app.add(f'mixte/{name}.jpg', '2007-05-01 10:00:00')
         for i in range(3):

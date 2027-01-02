@@ -121,6 +121,7 @@ class App(base.Server):
 
 class Tv:
     """Une TV : ses cookies, et ce qu'elle a reçu."""
+    timeout = 30
 
     def __init__(self, app, pin=True):
         self.app, self.cookies, self.raw = app, {}, {}
@@ -143,7 +144,7 @@ class Tv:
         for key, value in (headers or {}).items():
             request.add_header(key, value)
         try:
-            answer = self.opener.open(request, timeout=30)
+            answer = self.opener.open(request, timeout=self.timeout)
         except urllib.error.HTTPError as error:
             answer = error
         content = answer.read()
@@ -541,6 +542,13 @@ def content(app):
     rows = lambda: {d['label']: d['value'] for x in tv.ask('photos', folder=number, limit=50)[1].get('photos', []) if x['id'] == mine[0] for d in x['info']['details']}
     full = rows()
     check('informations : note et mots-clés', (full.get('Note'), full.get('Mots-clés')), ('★★★☆☆', 'secret, <i>mer</i>'))
+    item = fake.users[ALICE]['items'][mine[0]]
+    written, described = item['description'], lambda: next(x['info']['description'] for x in tv.ask('photos', folder=number, limit=50)[1]['photos'] if x['id'] == mine[0])
+    texts = [described()]
+    for item['description'] in ('SAMSUNG CAMERA PICTURES', 'MER.JPG', ''):
+        texts.append(described())
+    item['description'] = written
+    check('description automatique, ou qui répète le nom du fichier : écartée', texts, [written, '', '', ''])
     fake.no_rating = True
     check('note inconnue de Synology Photos : tout le reste est là', rows(), {k: v for k, v in full.items() if k != 'Note'})
     check('note inconnue : mois aussi', [i for i in everything(year=2020, month=7) if i != app.ids['Secrets/disparue.jpg']], mine)

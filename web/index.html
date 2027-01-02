@@ -7,7 +7,7 @@
 <meta name="referrer" content="same-origin">
 <meta name="viewport" content="width=1920, initial-scale=1">
 <title>Photos</title>
-<link rel="stylesheet" href="style.css?v=1.0.1">
+<link rel="stylesheet" href="style.css?v=1.1.0">
 </head>
 <body>
   <!-- Écran PIN -->
@@ -92,6 +92,22 @@
     </aside>
   </section>
 
+  <!-- Modifier un texte de la photo : tout est en haut, le clavier de la TV couvre le bas de l'écran -->
+  <div id="edit-panel" class="hidden">
+    <div id="edit-box">
+      <h2 id="edit-title"></h2>
+      <input id="edit-input" type="text" maxlength="1000" autocomplete="off" spellcheck="false">
+      <input id="edit-code" class="hidden" type="password" inputmode="numeric" maxlength="10" autocomplete="off" aria-label="Code de modification">
+      <div id="edit-buttons">
+        <button id="edit-save" type="button"></button>
+        <button id="edit-cancel" type="button">Annuler</button>
+      </div>
+      <p id="edit-message"></p>
+      <div id="edit-suggestions"></div>
+      <div id="edit-tags"></div>
+    </div>
+  </div>
+
   <!-- Menu : tri, diaporama, Explorer, lettres -->
   <div id="menu" class="hidden">
     <div id="menu-box"><h2 id="menu-title"></h2><div id="menu-list"></div></div>
@@ -101,6 +117,6 @@
   <div id="personal-warning" class="hidden"><p id="personal-warning-text"></p></div>
 
   <div id="toast" class="hidden"></div>
-  <script src="app.js?v=1.0.1"></script>
+  <script src="app.js?v=1.1.0"></script>
 </body>
 </html>

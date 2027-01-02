@@ -45,12 +45,23 @@ return [
     // 'music' => 'https://exemple.org/flux.mp3',
 
     // Facultatif, bouton « Explorer » (dates, lieux, mots-clés, personnes, texte) : fichier contenant
-    // l'identifiant et le mot de passe d'un compte DSM en consultation seule, dans un
-    // dossier partagé privé, hors de « web ». Voir le guide d'installation.
+    // l'identifiant et le mot de passe d'un compte DSM réservé à l'application, dans un
+    // dossier partagé privé, hors de « web ». Droits de ce compte : voir docs/SYNOLOGY-PHOTOS.md.
     // 'synology_account' => '/volume1/photos-tv-prive/compte.txt',
     // Bouton « Espace personnel » : chacun voit ses propres photos en tapant son compte Synology
     // sur la TV. Il demande une adresse en https:// ; false pour masquer le bouton.
     'personal_space' => true,
+    // Facultatif, permettre à chacun de modifier la description et les mots-clés de ses propres photos dans cet
+    // espace. Aucune copie des originaux n'est gardée : sauvegardez vos photos avant.
+    // 'personal_edit' => true,
+
+    // Facultatif, modifier les textes des photos depuis la TV, en https:// seulement. Dossiers où c'est permis,
+    // avec leurs sous-dossiers, par leur chemin dans le dossier photos. Liste vide : rien n'est modifiable.
+    // Le compte ci-dessus doit aussi en avoir le droit dans Synology Photos. Sauvegardez vos photos avant.
+    // 'edit_folders' => ['Vacances', 'Famille/2024'],
+    // Hash du code demandé avant de modifier, 6 à 10 chiffres et différent du code PIN, à générer avec :
+    //   php tools/make-pin-hash.php --modification VOTRE_CODE
+    // 'edit_hash' => '',
 
     // Ports de DSM, s'ils ont été changés :
     // 'synology_port' => 5000,

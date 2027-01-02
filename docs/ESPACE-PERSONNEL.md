@@ -81,11 +81,68 @@ Le plein écran, le panneau d'informations, la carte, le diaporama et la musique
 - Les photos sont rangées par nom dans un dossier, et par date dans un mois. Il n'y a pas
   de bouton **Tri**.
 - Les images et les informations viennent de Synology Photos : le panneau n'a donc qu'une
-  partie, **Dans Synology Photos**, et ses mots-clés ne s'ouvrent pas. L'image mesure 1 280 pixels
+  partie, **Dans Synology Photos**, et ses mots-clés ne s'ouvrent pas. Une seconde peut
+  apparaître si la [modification](#modifier-ses-propres-photos) est activée. L'image mesure 1 280 pixels
   au plus sur son petit côté.
 - Les vidéos sont ignorées. Une photo que Synology Photos n'a pas encore préparée ne peut
   pas s'afficher.
 - Il n'y a ni albums, ni favoris, ni recherche, ni liste de personnes, ni « Ce jour-là ».
+
+## Modifier ses propres photos
+
+C'est **facultatif et désactivé au départ**. Une fois ce réglage actif, chaque personne connectée
+peut modifier la description et les mots-clés de ses propres photos, depuis le panneau
+d'informations.
+
+> **⚠️ Sauvegardez d'abord les photos personnelles de chacun.** Synology Photos modifie le fichier
+> d'origine, et l'application **n'en garde aucune copie**, car rien de personnel n'est écrit sur
+> le NAS. Elle ne pourra pas remettre une photo abîmée.
+
+**Activer.** Ajoutez cette ligne dans `config.php`, avant `];` :
+
+```php
+'personal_edit' => true,
+```
+
+Il faut aussi `edit.php` à côté de `api.php`, dans `web/photos-tv/`, et l'extension PHP `xml`, en général
+déjà intégrée. Si un espace était ouvert, fermez-le et reconnectez-vous.
+
+Ce réglage vaut pour tous les comptes. Il ne dépend ni d'Explorer, ni des
+[réglages de l'espace partagé](MODIFIER-LES-PHOTOS.md). Aucun code de modification n'est demandé :
+la connexion avec votre compte en tient lieu.
+
+**Utiliser.** L'écran et les gestes sont [ceux de l'espace
+partagé](MODIFIER-LES-PHOTOS.md#modifier-une-photo), avec ces différences :
+
+- L'écran rappelle qu'aucune copie n'est gardée.
+- La partie **Dans le fichier** n'apparaît que si la description du fichier est différente.
+- Les mots-clés proposés sont ceux de votre espace seulement.
+- Si l'espace se ferme pendant la saisie d'une description, votre texte reste 10 minutes dans la
+  TV. Reconnectez-vous avec le même compte et rouvrez la même photo pour le retrouver. Si vous
+  fermez l'espace vous-même, il est effacé.
+
+Ne sont pas modifiables : les photos de plus de 40 Mo, les HEIC, TIFF et RAW, les photos animées,
+HDR et les panoramas. Pour WebP et GIF, le texte n'est enregistré que dans Synology Photos.
+
+**Désactiver.** Retirez la ligne `personal_edit`.
+
+### Si les modifications sont arrêtées
+
+Après chaque modification, l'application vérifie que l'image n'a pas changé. En cas d'écart, ou si
+le fichier est devenu illisible, elle arrête les modifications dans **tous les espaces personnels** ; l'espace partagé n'est pas
+concerné. Le message s'affiche au moment de l'écart : notez alors la photo, car l'application ne
+garde pas son nom.
+
+**Message manqué ?** Dans **File Station**, la date du fichier
+`modifications-personnelles-suspendues.txt`, dans `web/photos-tv/cache`, donne l'heure de l'arrêt.
+Dans le dossier **Photos** de la personne, cherchez la photo dont le fichier a été modifié juste
+avant cette heure, en triant par date de modification.
+
+1. Comparez cette photo avec votre sauvegarde, et remettez l'original si elle est abîmée.
+2. Supprimez ensuite, dans `web/photos-tv/cache`, **seulement** le fichier
+   `modifications-personnelles-suspendues.txt`. Vider tout le cache le supprime aussi.
+
+Si cela se reproduit, retirez `personal_edit`.
 
 ## Fermer
 
@@ -118,14 +175,16 @@ DSM à l'intérieur du NAS. L'application ne les écrit nulle part.
 | Clé de ce fichier | Cookie de la TV | À la fermeture |
 | Photos affichées et listes | Mémoire de la TV | À la fermeture |
 
-Aucune photo, liste ou carte personnelle n'est écrite dans le cache du NAS. DSM peut, lui,
+Aucune photo, liste ou carte personnelle n'est écrite dans le cache du NAS, ni aucun texte
+modifié. DSM peut, lui,
 noter la connexion dans ses journaux. Comme pour les autres photos, ouvrir la carte
 demande la zone à OpenStreetMap ([détail](../README.md#sécurité-et-vie-privée)).
 
 ## Limites à connaître
 
 - **Compte administrateur : tous ses droits pendant la session.** L'application ne fait
-  que lire, mais c'est elle qui s'y tient, pas DSM. Une faille exploitée à ce moment
+  que lire, ou [modifier les textes](#modifier-ses-propres-photos) si vous l'activez, mais c'est elle
+  qui s'y tient, pas DSM. Une faille exploitée à ce moment
   donnerait les droits d'administrateur sur le NAS. Le plus sûr est d'utiliser chaque jour
   un compte personnel **sans** droits d'administrateur, et un autre compte pour administrer
   le NAS.
@@ -175,6 +234,11 @@ Le NAS refuse alors aussi toute connexion à un espace personnel.
 | « Dossier cache non inscriptible… » | Écriture du groupe `http` sur `cache` ([2.5 du guide](INSTALLATION.md#25-donner-les-droits-au-groupe-http)) |
 | « Le fichier personal.php manque… » | Copiez `server/personal.php` dans `web/photos-tv/` |
 | « Demande refusée : elle ne vient pas de l'application. » | Ouvrez l'application directement par son adresse |
+| Aucune possibilité de modifier une photo | `personal_edit` absent, session ouverte avant le réglage ou la mise à jour (reconnectez-vous), ou photo [non modifiable](#modifier-ses-propres-photos) |
+| « Extension PHP « xml » inactive… » | Si `xml` est proposée dans l'onglet **Extensions** du profil PHP `photos-tv`, cochez-la. Sinon, la modification n'est pas possible sur ce NAS ; le reste de l'application fonctionne |
+| « Modifications arrêtées dans les espaces personnels… » | [Voir ci-dessus](#si-les-modifications-sont-arrêtées) |
+| « … mais le fichier n'est pas encore à jour. » ou « … Le fichier n'a pas pu être contrôlé. » | Le texte est dans Synology Photos. Regardez la photo un peu plus tard |
+| Un autre message pendant une modification | Voir le [tableau de l'espace partagé](MODIFIER-LES-PHOTOS.md#en-cas-de-problème) |
 | Pas de bouton **Espace personnel** | `personal_space` vaut `false` dans `config.php`, ou la TV affiche une ancienne version : fermez et rouvrez l'application |
 
 ## Sources

@@ -1,4 +1,4 @@
-/* Test de l'écran de la TV : page du code PIN, diaporama qui recommence au début, infos en deux parties et mots-clés.
+/* Test de l'écran de la TV : page du code PIN, diaporama qui recommence au début, infos en deux parties, mots-clés, texte et date affichés.
    Lancé par « python3 tests/test-ecran.py », qui fournit les données et l'adresse. */
 const { chromium } = require('playwright');
 
@@ -124,6 +124,20 @@ class Tv {
   chosen() { return this.page.$$eval('.info-tag.focused', (all) => all.map((el) => el.textContent)); }
   links() { return this.until(() => document.querySelectorAll('.info-tag.link').length > 0, undefined, 'mots-clés cliquables'); }
   where() { return this.page.evaluate(() => [state.screen, state.screen === 'viewer' ? viewerPhoto().path : null, state.infoOpen, state.slideshow]); }
+  /* Texte et date choisis par le test : « file » et « synology » donnent ceux d'une photo ; « wanted » compte les demandes à Synology Photos. */
+  async texts({ file = () => ({}), synology = () => ({}), delay = () => 0 } = {}) {
+    await this.infos({ file: (path) => ({ taken: null, description: '', ...file(path) }) });
+    this.wanted = [];
+    await this.page.route(/view=caption/, async (route) => {
+      const path = new URL(route.request().url()).searchParams.get('path');
+      this.wanted.push(path);
+      await new Promise((done) => setTimeout(done, delay(path)));
+      const body = { description: '', taken: null, ...synology(path, this.wanted.filter((one) => one === path).length) };
+      await route.fulfill({ status: body.status || 200, contentType: 'application/json', body: JSON.stringify(body) }).catch(() => {});
+    });
+  }
+  caption() { return this.page.evaluate(() => document.getElementById('caption-text').textContent + document.getElementById('caption-date').textContent); }
+  says(text) { return this.until((t) => document.getElementById('caption-text').textContent + document.getElementById('caption-date').textContent === t, text, `texte « ${text} »`).then(() => text, () => this.caption()); }
   async douze(steps = 1) {
     await this.open();
     await this.folder('douze');
@@ -178,7 +192,116 @@ const TAGS = {
   synology: { details: [{ label: 'Mots-clés', value: 'école, Eau, <b>gras</b>', tags: ['école', 'Eau', '<b>gras</b>'] }], links: [{ id: 3, name: 'école' }, { id: 1, name: 'Eau' }, { id: 999, name: '<b>gras</b>' }] },
 };
 
+/* Texte en bas à gauche : ce que contient le fichier, ce que sait Synology Photos, et ce qui doit s'afficher.
+   La date du fichier est le 8 mars 2012. */
+const TEXTS = [
+  ['fichier complet', { description: 'Du fichier', taken: '2001-02-03' }, { description: 'De Synology', taken: '2005-06-07' }, 'Du fichier · 03/02/2001', 0],
+  ['description du fichier seule', { description: 'Du fichier' }, { description: 'De Synology', taken: '2005-06-07' }, 'Du fichier · 07/06/2005', 1],
+  ['date du fichier seule', { taken: '2001-02-03' }, { description: 'De Synology', taken: '2005-06-07' }, 'De Synology · 03/02/2001', 1],
+  ['rien dans le fichier', {}, { description: '<b>De</b> Synology', taken: '2005-06-07' }, '<b>De</b> Synology · 07/06/2005', 1],
+  ['date de Synology Photos seule', {}, { taken: '2005-06-07' }, '05.jpg · 07/06/2005', 1],
+  ['description de Synology Photos seule', {}, { description: 'De Synology' }, 'De Synology · 08/03/2012', 1],
+  ['rien nulle part', {}, {}, '07.jpg · 08/03/2012', 1],
+  ['date du fichier, aucune description', { taken: '2001-02-03' }, {}, '08.jpg · 03/02/2001', 1],
+];
+const textOf = (part) => (path) => (TEXTS[Number(path.slice(6, 8)) - 1] || [])[part] || {};
+
 const tests = {
+  async 'texte affiché : chaque cas'(tv) {
+    await tv.texts({ file: textOf(1), synology: textOf(2) });
+    await tv.douze();
+    await tv.press('Enter');
+    for (const [i, [name, , , expected, asked]] of TEXTS.entries()) {
+      const path = `douze/0${i + 1}.jpg`;
+      await tv.shows(path);
+      check(`texte, ${name}`, [await tv.says(expected), tv.wanted.filter((one) => one === path).length], [expected, asked]);
+      await tv.press('ArrowRight');
+    }
+    check('texte : affiché sans effet sur la page', await tv.page.$$eval('#caption-text b', (all) => all.length), 0);
+    await tv.press('ArrowLeft');
+    await tv.shows('douze/08.jpg');
+    await tv.press('ArrowLeft');
+    await tv.says(TEXTS[6][3]);
+    check('texte : photo revue, rien de redemandé', tv.wanted.filter((one) => one === 'douze/07.jpg').length, 1);
+  },
+
+  async 'texte affiché : chaque cas, en diaporama'(tv) {
+    await tv.texts({ file: textOf(1), synology: textOf(2) });
+    await tv.twelve();
+    for (const [i, [name, , , expected]] of TEXTS.entries()) {
+      const next = `douze/0${i + 2}.jpg`;
+      await tv.shows(`douze/0${i + 1}.jpg`);
+      await tv.settled();
+      if (i) check(`diaporama, ${name}`, [await tv.caption(), await tv.page.$eval('#viewer-screen', (el) => el.classList.contains('slide-text'))], [expected, true]);
+      if (i < TEXTS.length - 1 && TEXTS[i + 1][4]) await tv.until((p) => (viewerPhotos().find((photo) => photo.path === p) || {}).caption, next, `texte de ${next} demandé à l’avance`);
+      else await new Promise((done) => setTimeout(done, 150));
+      await tv.wait(5.1);
+    }
+    check('diaporama : une demande au plus par photo', tv.wanted.length, new Set(tv.wanted).size);
+  },
+
+  async 'texte affiché : réponse tardive en diaporama'(tv) {
+    await tv.texts({ synology: () => ({ description: 'De Synology', taken: '2005-06-07' }), delay: () => 1500 });
+    await tv.twelve();
+    await tv.settled();
+    await tv.until(() => document.getElementById('viewer-screen').classList.contains('slide-text'));
+    const before = await tv.caption();
+    check('diaporama, réponse pas encore là : nom et date du fichier, photo affichée sans attendre', before, '01.jpg · 08/03/2012');
+    await tv.until(() => viewerPhoto().caption);
+    await new Promise((done) => setTimeout(done, 100));
+    check('diaporama : le texte montré ne change plus', await tv.caption(), before);
+    await tv.press('Enter');
+    check('pause : texte complété', await tv.says('De Synology · 07/06/2005'), 'De Synology · 07/06/2005');
+  },
+
+  async 'texte affiché : changement rapide de photo'(tv) {
+    await tv.texts({ synology: (path) => ({ description: `texte de ${path.slice(6, 8)}` }), delay: (path) => (path === 'douze/01.jpg' ? 900 : 20) });
+    await tv.page.route(/action=info/, async (route) => { await new Promise((done) => setTimeout(done, 300)); await route.fallback(); });
+    await tv.douze();
+    await tv.press('Enter');
+    await tv.until(() => Boolean(viewerPhoto().captionLoading)); // la promesse elle-même serait attendue
+    check('hors diaporama : nom affiché en attendant, sans date provisoire', await tv.caption(), '01.jpg');
+    for (let i = 0; i < 4; i++) { await tv.press('ArrowRight'); await tv.until((n) => viewerPhoto().path === `douze/0${n}.jpg` && !state.moving, i + 2); }
+    await tv.says('texte de 05 · 08/03/2012');
+    await new Promise((done) => setTimeout(done, 1000));
+    check('changement rapide : photos sautées jamais demandées, réponse tardive ignorée', [await tv.caption(), tv.wanted], ['texte de 05 · 08/03/2012', ['douze/01.jpg', 'douze/05.jpg']]);
+  },
+
+  async 'texte affiché : panne de Synology Photos'(tv) {
+    await tv.texts({ synology: () => ({ status: 502, error: 'down', message: 'Panne essai' }) });
+    await tv.douze();
+    await tv.press('Enter');
+    check('panne : nom et date du fichier', await tv.says('01.jpg · 08/03/2012'), '01.jpg · 08/03/2012');
+    await tv.press('ArrowRight');
+    await tv.shows('douze/02.jpg');
+    check('panne : photo suivante aussi, sans message', [await tv.says('02.jpg · 08/03/2012'), await tv.toast(), await tv.page.textContent('#viewer-error')], ['02.jpg · 08/03/2012', '', '']);
+    await new Promise((done) => setTimeout(done, 200));
+    check('panne : pas de nouvel essai à chaque photo', tv.wanted, ['douze/01.jpg']);
+    await tv.freeze();
+    await tv.wait(61);
+    await tv.press('ArrowRight');
+    await tv.shows('douze/03.jpg');
+    for (let i = 0; i < 50 && tv.wanted.length < 2; i++) await new Promise((done) => setTimeout(done, 20));
+    check('panne : nouvel essai une minute après', tv.wanted, ['douze/01.jpg', 'douze/03.jpg']);
+  },
+
+  async 'texte affiché : très gros dossier'(tv) {
+    await tv.texts({ synology: (path, times) => (times < 4 ? { pending: true } : { description: 'De Synology', taken: '2005-06-07' }) });
+    await tv.douze();
+    await tv.press('Enter');
+    check('dossier lu en plusieurs fois : texte à la fin', [await tv.says('De Synology · 07/06/2005'), tv.wanted.length], ['De Synology · 07/06/2005', 4]);
+  },
+
+  async 'texte affiché : Explorer non réglé'(tv) {
+    await tv.texts({ synology: () => ({ description: 'De Synology' }) });
+    await tv.page.route(/action=list/, async (route) => { const answer = await route.fetch(); await route.fulfill({ response: answer, json: { ...await answer.json(), explorer: false } }); });
+    await tv.douze();
+    await tv.press('Enter');
+    const text = await tv.says('01.jpg · 08/03/2012');
+    await new Promise((done) => setTimeout(done, 200));
+    check('sans Explorer : nom et date du fichier, aucune demande', [text, tv.wanted], ['01.jpg · 08/03/2012', []]);
+  },
+
   async 'infos : deux parties'(tv) {
     await tv.infos({ synology: { details: [{ label: 'Description', value: '<i>Texte</i>' }, { label: 'Note', value: '4 sur 5' }] }, delay: () => 600 });
     await tv.douze();
@@ -624,15 +747,16 @@ const tests = {
     await tv.remote(GREEN);
     await tv.shows('seule/unique.jpg');
     await tv.settled();
-    let asked = 0;
-    tv.page.on('request', (request) => { if (request.url().includes('api.php')) asked++; });
+    await tv.until(() => viewerPhoto().caption); // demandée une fois, après les infos du fichier
+    const asked = [];
+    tv.page.on('request', (request) => { if (request.url().includes('api.php')) asked.push(request.url()); });
     await tv.page.evaluate(() => {
       window.changes = 0;
       const observer = new MutationObserver((all) => { window.changes += all.length; });
       for (const img of document.querySelectorAll('.viewer-img')) observer.observe(img, { attributes: true });
     });
     for (let i = 0; i < 9; i++) await tv.wait(5);
-    check('une seule photo : reste affichée, sans clignoter ni redemander au NAS', [await tv.now(), await tv.page.evaluate(() => window.changes), asked], [['viewer', true, 'seule/unique.jpg'], 0, 0]);
+    check('une seule photo : reste affichée, sans clignoter ni redemander au NAS', [await tv.now(), await tv.page.evaluate(() => window.changes), asked], [['viewer', true, 'seule/unique.jpg'], 0, []]);
     await tv.wait(30);
     check('une seule photo : économiseur de la TV autorisé après une minute', await tv.page.evaluate(() => saverBlocked()), false);
     await tv.press('Enter');
